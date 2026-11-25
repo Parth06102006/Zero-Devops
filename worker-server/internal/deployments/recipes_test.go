@@ -71,7 +71,6 @@ func TestRecipeOwnership(t *testing.T) {
 }
 
 func TestRecipeArtifactsAndRuntime(t *testing.T) {
-	t.Setenv("ALLOW_UNLOCKED_NPM_INSTALL", "true")
 	t.Run("next optional assets", func(t *testing.T) {
 		for _, exists := range []bool{false, true} {
 			app := t.TempDir()
@@ -79,7 +78,7 @@ func TestRecipeArtifactsAndRuntime(t *testing.T) {
 			if exists {
 				writeFile(t, app, "public/logo.txt", "retained")
 			}
-			if e := writeDockerfile(app, nextjsBuilder, pkgManagerNPM); e != nil {
+			if e := writeDockerfile(app, nextjsBuilder); e != nil {
 				t.Fatal(e)
 			}
 			data, _ := os.ReadFile(filepath.Join(app, "Dockerfile"))
@@ -108,7 +107,7 @@ func TestRecipeArtifactsAndRuntime(t *testing.T) {
 	t.Run("nest production", func(t *testing.T) {
 		app := t.TempDir()
 		writeFile(t, app, "package.json", `{"dependencies":{"@nestjs/core":"11"}}`)
-		if e := writeDockerfile(app, nestBuilder, pkgManagerNPM); e != nil {
+		if e := writeDockerfile(app, nestBuilder); e != nil {
 			t.Fatal(e)
 		}
 		b, _ := os.ReadFile(filepath.Join(app, "Dockerfile"))

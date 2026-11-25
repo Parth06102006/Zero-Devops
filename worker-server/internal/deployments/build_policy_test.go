@@ -9,22 +9,21 @@ import (
 	"testing"
 )
 
+func writeDockerfile(app string, b *Builder) error {
+	return writeAppDockerfile(app, app, b, pkgManagerNPM)
+}
+
 func TestNPMLockfilePolicy(t *testing.T) {
 	for _, lock := range []string{"", "package-lock.json", "npm-shrinkwrap.json"} {
 		for _, optIn := range []string{"", "true"} {
 			t.Run(lock+"/optIn="+optIn, func(t *testing.T) {
 				dir := t.TempDir()
 				t.Setenv("ALLOW_UNLOCKED_NPM_INSTALL", optIn)
+				writeFile(t, dir, "package.json", `{}`)
 				if lock != "" {
 					writeFile(t, dir, lock, "{}")
 				}
 				got, err := renderInstallPolicy(dir, nodeTemplateFixture, pkgManagerNPM)
-				if lock == "" && optIn == "" {
-					if err == nil || !strings.Contains(err.Error(), "ALLOW_UNLOCKED_NPM_INSTALL=true") || !strings.Contains(err.Error(), "non-reproducible") {
-						t.Fatalf("missing actionable refusal: %v", err)
-					}
-					return
-				}
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -103,7 +102,7 @@ func TestGoVersionAndTargetSelection(t *testing.T) {
 	writeFile(t, dir, "go.mod", "module example.com/a\ngo 1.26.0\n")
 	writeFile(t, dir, "cmd/server/main.go", "package main\nfunc main() {}")
 	writeFile(t, dir, "zero-devops.build.json", `{"go_package":"./cmd/server"}`)
-	if err := writeDockerfile(dir, &Builder{Name: langGo, Template: "dynamic/Dockerfile.go.tmpl"}, pkgManagerNPM); err != nil {
+	if err := writeDockerfile(dir, &Builder{Name: langGo, Template: "dynamic/Dockerfile.go.tmpl"}); err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(filepath.Join(dir, "Dockerfile"))
@@ -124,7 +123,7 @@ func TestGoSeparateRepositoryContext(t *testing.T) {
 	writeFile(t, app, "cmd/server/main.go", "package main\nfunc main() {}")
 	writeFile(t, app, "zero-devops.build.json", `{"build_context":".","go_package":"./cmd/server"}`)
 	builder := &Builder{Name: langGo, Template: "dynamic/Dockerfile.go.tmpl"}
-	if err := writeDockerfile(app, builder, pkgManagerNPM); err != nil {
+	if err := writeDockerfile(app, builder); err != nil {
 		t.Fatal(err)
 	}
 	contextDir, err := prepareBuildContext(root, app, builder)
@@ -164,7 +163,7 @@ func TestRustWorkspaceAndBinarySelection(t *testing.T) {
 	writeFile(t, app, "Cargo.toml", "[package]\nname=\"web\"\nversion=\"0.1.0\"\nedition.workspace=true\n[dependencies]\nshared={path=\"../../shared\"}\n")
 	writeFile(t, app, "src/main.rs", "fn main() {}")
 	builder := &Builder{Name: langRust, Template: "dynamic/Dockerfile.rust.tmpl"}
-	if err := writeDockerfile(app, builder, pkgManagerNPM); err != nil {
+	if err := writeDockerfile(app, builder); err != nil {
 		t.Fatal(err)
 	}
 	contextDir, err := prepareBuildContext(root, app, builder)
@@ -242,7 +241,7 @@ func TestBuildahReceivesSeparateContextAndDockerfile(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", filepath.Join(dir, "fakebin")+string(os.PathListSeparator)+os.Getenv("PATH"))
-	out, err := buildImageWithContext(context.Background(), app, dir, "test")
+	out, err := buildImageWithContext(context.Background(), app, dir, "test", false)
 	if err != nil || !strings.Contains(out, "-f\n"+filepath.Join(app, "Dockerfile")+"\n"+dir+"\n") {
 		t.Fatalf("%v: %s", err, out)
 	}

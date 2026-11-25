@@ -190,16 +190,12 @@ func TestDetectFrameworkByPackageDependencies(t *testing.T) {
 	}
 }
 
-func TestDetectFrameworkByNestedPythonFile(t *testing.T) {
+func TestDetectFrameworkDoesNotSwitchToNestedPython(t *testing.T) {
 	repoPath := t.TempDir()
 	writeFile(t, repoPath, filepath.Join("service", "requirements.txt"), "flask\n")
 
-	builder, err := detectFramework(repoPath)
-	if err != nil {
-		t.Fatalf("detectFramework returned error: %v", err)
-	}
-	if builder.Name != "python" {
-		t.Fatalf("builder.Name = %q, want %q", builder.Name, "python")
+	if _, err := detectFramework(repoPath); err == nil {
+		t.Fatal("explicit app path must not select nested Python")
 	}
 }
 
@@ -350,24 +346,12 @@ func TestResolveAppDir_AmbiguityFailsClosed(t *testing.T) {
 	writeFile(t, repoPath, filepath.Join("frontend", "package.json"), `{"dependencies":{"react":"latest"}}`)
 	writeFile(t, repoPath, filepath.Join("backend", "requirements.txt"), "django\n")
 
-	// With empty or "." working directory, must fail closed
-	for _, wd := range []string{"", "."} {
-		_, err := ResolveAppDir(repoPath, wd)
-		if err == nil {
-			t.Fatalf("ResolveAppDir(%q) expected ambiguity error, got nil", wd)
-		}
-		if !strings.Contains(err.Error(), "ambiguous application root: multiple candidates found") {
-			t.Fatalf("unexpected error message: %v", err)
-		}
+	if dir, err := ResolveAppDir(repoPath, "."); err != nil || dir != repoPath {
+		t.Fatalf("explicit root was not preserved: %s, %v", dir, err)
 	}
-
-	// detectFramework on repoPath must also fail closed with ambiguity error
-	_, err := detectFramework(repoPath)
-	if err == nil {
-		t.Fatal("detectFramework expected ambiguity error, got nil")
-	}
-	if !strings.Contains(err.Error(), "ambiguous application root: multiple candidates found") {
-		t.Fatalf("unexpected error message from detectFramework: %v", err)
+	_, err := ResolveAppDir(repoPath, "")
+	if err == nil || !strings.Contains(err.Error(), "ambiguous application root: multiple candidates found") {
+		t.Fatalf("expected ambiguous auto-selection, got %v", err)
 	}
 }
 

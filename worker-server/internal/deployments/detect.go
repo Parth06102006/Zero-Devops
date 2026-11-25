@@ -250,6 +250,8 @@ var pythonPackageManagers = []struct {
 }
 
 type packageJSON struct {
+	PackageManager  string            `json:"packageManager"`
+	Workspaces      json.RawMessage   `json:"workspaces"`
 	Engines         map[string]string `json:"engines"`
 	Dependencies    map[string]string `json:"dependencies"`
 	DevDependencies map[string]string `json:"devDependencies"`
@@ -315,11 +317,14 @@ func readPackageJSON(repoPath string) (*packageJSON, error) {
 	if err != nil {
 		return nil, err
 	}
-	var pkg packageJSON
+	var pkg *packageJSON
 	if err := json.Unmarshal(data, &pkg); err != nil {
 		return nil, err
 	}
-	return &pkg, nil
+	if pkg == nil {
+		return nil, errors.New("package.json must be an object")
+	}
+	return pkg, nil
 }
 
 // hasDep reports whether dep appears in dependencies or devDependencies.
@@ -465,14 +470,17 @@ func discoverAppCandidates(repoPath string) ([]string, error) {
 //     checked for containment within repoPath (preventing directory traversal), and
 //     verified to exist and be a directory.
 //
-//  2. If workingDir is empty or ".", ResolveAppDir preserves root-project behavior by checking
+//  2. A literal dot always selects repoPath. Only an empty directory enables discovery, checking
 //     repoPath directly. If no framework manifest exists at the root, it searches subdirectories
 //     for candidates. If exactly one candidate is found, it is selected. If multiple candidates
 //     exist, ResolveAppDir fails closed to prevent ambiguous builds.
 func ResolveAppDir(repoPath, workingDir string) (string, error) {
 	workingDir = strings.TrimSpace(workingDir)
 
-	if workingDir != "" && workingDir != "." {
+	if workingDir == "." {
+		return repoPath, nil
+	}
+	if workingDir != "" {
 		// Reject absolute paths
 		if filepath.IsAbs(workingDir) || strings.HasPrefix(workingDir, "/") || strings.HasPrefix(workingDir, "\\") {
 			return "", fmt.Errorf("invalid working directory %q: absolute paths are not allowed", workingDir)
@@ -505,7 +513,7 @@ func ResolveAppDir(repoPath, workingDir string) (string, error) {
 		return appPath, nil
 	}
 
-	// workingDir is empty or "."
+	// Auto-discovery (no explicit app selection).
 	// Preserve root-project behavior if repoPath contains a manifest
 	if hasRootManifest(repoPath) {
 		return repoPath, nil
@@ -528,13 +536,10 @@ func ResolveAppDir(repoPath, workingDir string) (string, error) {
 	return repoPath, nil
 }
 
-// detectFrameworkAtRoot identifies the framework or language of an application directory
+// detectFramework identifies the framework or language of an application directory
 // by checking only root-level config files, package.json dependencies, and Dockerfile.
-func detectFrameworkAtRoot(appDir string) (*Builder, error) {
+func detectFramework(appDir string) (*Builder, error) {
 	if b, err := selectRecipe(appDir); b != nil || err != nil {
-		if err != nil {
-			return nil, &recipeSelectionError{err}
-		}
 		return b, err
 	}
 	rootFiles := buildRootFileSet(appDir)
@@ -580,41 +585,6 @@ func detectFrameworkAtRoot(appDir string) (*Builder, error) {
 	// Phase 3: bare Dockerfile fallback.
 	if rootFiles[strings.ToLower(templateDockerfile)] {
 		return &Builder{Name: builderDocker, Template: templateDockerfile}, nil
-	}
-
-	return nil, errors.New("no framework detected")
-}
-
-// detectFramework identifies the framework or language of an application directory.
-// Detection runs against appDir's root-level files:
-//  1. Config-file phase: checks builders in priority order.
-//  2. Package.json dep phase: for JS/TS repos without a config-file match.
-//  3. Dockerfile fallback: returns a bare Builder when Dockerfile is present.
-//
-// If appDir has no root-level manifest, it checks for a single nested candidate or fails closed
-// on ambiguity.
-func detectFramework(appDir string) (*Builder, error) {
-	builder, err := detectFrameworkAtRoot(appDir)
-	if err == nil {
-		return builder, nil
-	}
-	var selectionErr *recipeSelectionError
-	if errors.As(err, &selectionErr) {
-		return nil, err
-	}
-	if strings.Contains(err.Error(), "no static or dynamic deployment recipe exists") {
-		return nil, err
-	}
-
-	candidates, candErr := discoverAppCandidates(appDir)
-	if candErr != nil {
-		return nil, candErr
-	}
-	if len(candidates) > 1 {
-		return nil, fmt.Errorf("ambiguous application root: multiple candidates found (%s); specify working_dir in project settings", strings.Join(candidates, ", "))
-	}
-	if len(candidates) == 1 {
-		return detectFrameworkAtRoot(filepath.Join(appDir, filepath.FromSlash(candidates[0])))
 	}
 
 	return nil, errors.New("no framework detected")

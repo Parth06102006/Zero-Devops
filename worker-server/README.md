@@ -99,14 +99,16 @@ Other language templates retain their existing version policy. Image tags are
 not immutable digests.
 
 Supported JavaScript lockfiles keep frozen installs, including npm shrinkwrap.
-Without a lockfile, npm builds fail early with an actionable diagnostic. An
-operator can explicitly set `ALLOW_UNLOCKED_NPM_INSTALL=true` in the worker's
-process environment to permit `npm install --ignore-scripts --package-lock=false`.
-The worker logs a reproducibility warning. Resolution can change between builds
-and between build/runtime installation stages; no lockfile is written to the
-checkout. Lifecycle install scripts remain disabled in both stages. This option
-applies to all jobs handled by that worker; use a separate worker when policies
-must differ. It is intentionally not an application-provided switch.
+The queued `working_dir` is the app to build: `.` means the repository root,
+not a request to search for a different app. For nested Node apps the worker
+installs from the nearest workspace declaring that app; an app with its own
+lockfile stays independent. A pnpm/Turbo workspace builds the selected target
+and its declared prerequisites from the workspace root.
+
+Without an applicable lockfile, the worker uses the manifest's `packageManager`
+(or npm by default), logs a reproducibility warning and keeps install scripts
+disabled. The npm fallback uses `npm install --ignore-scripts --package-lock=false`.
+A broken or conflicting lock is an error, not permission to resolve afresh.
 
 For native targets, put `zero-devops.build.json` in the selected app directory:
 

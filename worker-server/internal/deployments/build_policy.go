@@ -107,10 +107,8 @@ func renderInstallPolicy(appDir, content, pm string) (string, error) {
 		}
 		return content, nil
 	}
-	if os.Getenv("ALLOW_UNLOCKED_NPM_INSTALL") != "true" {
-		return "", errors.New("npm lockfile missing: commit package-lock.json or npm-shrinkwrap.json; " +
-			"an operator may opt in with ALLOW_UNLOCKED_NPM_INSTALL=true " +
-			"(non-reproducible dependency resolution; install scripts stay disabled)")
+	if _, err := readPackageJSON(appDir); err != nil {
+		return "", fmt.Errorf("unlocked npm install needs a valid package.json: %w", err)
 	}
 	// Fresh resolution is confined to the image. Never write a lock into the
 	// checkout or claim that this reproduces a previous dependency tree.

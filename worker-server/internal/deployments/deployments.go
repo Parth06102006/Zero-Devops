@@ -368,7 +368,7 @@ RUN pip install --no-cache-dir -r requirements.txt`)
 	return content
 }
 
-func writeDockerfile(repoPath string, builder *Builder, pm string) error {
+func writeAppDockerfile(repoPath, owner string, builder *Builder, pm string) error {
 	templatePath := filepath.Join("templates", builder.Template)
 	if builder.Template == templateDockerfile {
 		return nil
@@ -390,64 +390,146 @@ func writeDockerfile(repoPath string, builder *Builder, pm string) error {
 		}
 	}
 
-	content := string(data)
+	content, err := renderRecipe(repoPath, owner, builder, pm, string(data))
+	if err != nil {
+		return err
+	}
+	//nolint:gosec // Generated under the validated checkout, never from a queue-provided filename.
+	return os.WriteFile(filepath.Join(repoPath, templateDockerfile), []byte(content), generatedFileMode)
+}
 
+func nodeBuildSteps(repoPath, owner string, builder *Builder, pm, content string) (string, error) {
+	var err error
+	if builder == nodeBuilder && owner == repoPath {
+		pkg, err := readPackageJSON(repoPath)
+		if err != nil {
+			return "", err
+		}
+		if pkg.Scripts["build"] == "" {
+			// A plain JavaScript service has no compiler or dist directory.
+			_, runtime, _ := strings.Cut(content, "\nFROM ")
+			content = "FROM " + strings.Replace(runtime, "COPY --from=builder /app/dist ./dist", "COPY . .", 1)
+		}
+	}
+	if owner != repoPath {
+		content, err = workspaceRecipe(owner, repoPath, pm, content)
+		if err != nil {
+			return "", err
+		}
+		if builder == viteBuilder {
+			out := readConfigOutDir(repoPath, builder)
+			if out != "" && sanitizeOutputDir(out) == "" && strings.Contains(content, "RUN npm run build\n") {
+				pkg, err := readPackageJSON(repoPath)
+				if err != nil {
+					return "", err
+				}
+				script := strings.TrimSpace(pkg.Scripts["build"])
+				if script != "vite build" && !strings.HasSuffix(script, "&& vite build") {
+					return "", errors.New("external Vite outDir needs an explicit app-local build output")
+				}
+				// Only forward CLI options to a known Vite build, never publish a sibling source tree.
+				separator := " "
+				if pm == pkgManagerNPM {
+					separator = " -- "
+				}
+				content = strings.Replace(content, "RUN npm run build\n", "RUN npm run build"+separator+"--outDir "+outputDirPlaceholder+"\n", 1)
+			}
+		}
+	}
+
+	return content, nil
+}
+
+func renderRecipe(repoPath, owner string, builder *Builder, pm, content string) (string, error) {
+	content, err := nodeBuildSteps(repoPath, owner, builder, pm, content)
+	if err != nil {
+		return "", err
+	}
 	// Apply package-manager-specific template rendering
 	if builder.Name == langPython {
 		content = renderPythonPackageManagerTemplate(content, pm)
 	} else {
 		content = renderNodePackageManagerTemplate(content, pm)
 	}
-	content, err = renderNodeToolchain(repoPath, content)
+	content, err = renderNodeToolchain(owner, content)
 	if err != nil {
-		return err
+		return "", err
 	}
-	content, err = renderInstallPolicy(repoPath, content, pm)
+	content, err = renderInstallPolicy(owner, content, pm)
 	if err != nil {
-		return err
+		return "", err
+	}
+	if nodeRecipe(builder) {
+		lock, err := lockedManager(owner)
+		if err != nil {
+			return "", err
+		}
+		manifest := pmManifestCopies[pm]
+		if pm == pkgManagerNPM {
+			manifest = "COPY package*.json ./"
+			if hasConfigFile(owner, "npm-shrinkwrap.json") {
+				manifest = "COPY package.json npm-shrinkwrap.json ./"
+			}
+		}
+		if owner != repoPath {
+			content = strings.Replace(content, manifest, "COPY . .", 1)
+			content = strings.ReplaceAll(content, `CMD ["pnpm", "run", "start"]`, `CMD ["npm", "run", "start"]`)
+		}
+		if lock == "" && pm != pkgManagerNPM {
+			content = strings.ReplaceAll(content, manifest, "COPY package.json ./")
+			content = strings.ReplaceAll(content, " install --frozen-lockfile --ignore-scripts", " install --ignore-scripts")
+		}
 	}
 	if builder.Name == langGo {
 		content, err = renderGoBuild(repoPath, content)
 		if err != nil {
-			return err
+			return "", err
 		}
 	}
 
 	options, err := readBuildOptions(repoPath)
 	if err != nil {
-		return err
+		return "", err
 	}
 	outDir, err := recipeOutput(repoPath, builder, options)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if outDir != "" {
 		content = strings.ReplaceAll(content, outputDirPlaceholder, outDir)
 	}
 	if builder.Name != langRust && builder.Name != langGo {
-		content, err = renderRuntime(repoPath, repoPath, content, builder)
-		if err != nil {
-			return err
-		}
+		return renderRuntime(repoPath, owner, content, builder)
 	}
-
-	//nolint:gosec // repoPath is from cloneRepo which returns a controlled path
-	return os.WriteFile(filepath.Join(repoPath, templateDockerfile), []byte(content), 0o600) //nolint:mnd // file permission
+	return content, nil
 }
 
 // buildImage runs buildah, streaming output live while also capturing it so a
 // failure can be classified afterward (build error vs SSR mismatch).
 func buildImage(ctx context.Context, repoPath, imageTag string) (string, error) {
-	return buildImageWithContext(ctx, repoPath, repoPath, imageTag)
+	return buildImageWithContext(ctx, repoPath, repoPath, imageTag, false)
 }
 
-func buildImageWithContext(ctx context.Context, appDir, contextDir, imageTag string) (string, error) {
-	//nolint:gosec // repoPath is from cloneRepo which validates the URL
-	cmd := exec.CommandContext(ctx, "buildah", "bud",
-		"-t", imageTag,
-		"-f", filepath.Join(appDir, templateDockerfile),
-		contextDir,
-	)
+func buildImageWithContext(ctx context.Context, appDir, contextDir, imageTag string, node bool) (string, error) {
+	args := []string{"bud", "-t", imageTag, "-f", filepath.Join(appDir, templateDockerfile)}
+	if node {
+		rules, err := workspaceIgnore(contextDir, appDir)
+		if err != nil {
+			return "", err
+		}
+		f, err := os.CreateTemp("", "zd-workspace-ignore-*")
+		if err != nil {
+			return "", err
+		}
+		defer func() { _ = os.Remove(f.Name()) }()
+		_, err = f.WriteString(rules)
+		closeErr := f.Close()
+		if err != nil || closeErr != nil {
+			return "", errors.Join(err, closeErr)
+		}
+		args = append(args, "--ignorefile", f.Name())
+	}
+	cmd := exec.CommandContext(ctx, "buildah", append(args, contextDir)...) //nolint:gosec // arguments are validated paths, not shell commands.
 	var captured bytes.Buffer
 	cmd.Stdout = io.MultiWriter(os.Stdout, &captured)
 	cmd.Stderr = io.MultiWriter(os.Stderr, &captured)
@@ -493,36 +575,49 @@ func prepareAndMarkBuilding(
 	return publishStatusUpdate(queueUsecase, job.DeploymentID, "building", "", "")
 }
 
-func cloneAndPrepare(appDir string, job domain.DeployJob, logger *zap.Logger, useBuildpacks bool) (*Builder, string, error) {
+func prepareApp(repoDir, appDir string, job domain.DeployJob, logger *zap.Logger) (*Builder, string, string, error) {
 	logger.Info("detecting framework", zap.String("deployment_id", job.DeploymentID))
 	builder, err := detectFramework(appDir)
 	if err != nil {
-		return nil, "", err
+		return nil, "", "", err
 	}
-	pm := detectPackageManager(appDir)
+	owner, pm := appDir, detectPackageManager(appDir)
+	if nodeRecipe(builder) {
+		owner, err = nodeWorkspace(repoDir, appDir)
+		if err != nil {
+			return nil, "", "", err
+		}
+		var locked bool
+		pm, locked, err = nodeManager(owner)
+		if err != nil {
+			return nil, "", "", err
+		}
+		if !locked {
+			logger.Warn("unlocked install: dependencies are not reproducible; install scripts remain disabled",
+				zap.String("package_manager", pm), zap.String("deployment_id", job.DeploymentID))
+		}
+	}
 	logger.Info("framework detected", zap.String("deployment_id", job.DeploymentID), zap.String("framework", builder.Name), zap.String("package_manager", pm))
-
-	if useBuildpacks {
-		logger.Info("using Google Cloud Buildpacks for build", zap.String("deployment_id", job.DeploymentID))
-		return builder, pm, nil
-	}
 
 	if builder.Name != builderDocker {
 		logger.Info("writing Dockerfile from template", zap.String("deployment_id", job.DeploymentID), zap.String("template", builder.Template))
-		if err := writeDockerfile(appDir, builder, pm); err != nil {
-			return nil, "", err
+		if err := writeAppDockerfile(appDir, owner, builder, pm); err != nil {
+			return nil, "", "", err
 		}
 	}
-	return builder, pm, nil
+	if !nodeRecipe(builder) {
+		owner, err = prepareBuildContext(repoDir, appDir, builder)
+	}
+	return builder, pm, owner, err
 }
 
 // buildAndSaveImage builds the image and saves it to a tar, returning the captured
 // build output alongside any error so the caller can classify the failure.
 func buildAndSaveImage(
-	ctx context.Context, job domain.DeployJob, appDir, contextDir, imageTag string, logger *zap.Logger,
+	ctx context.Context, job domain.DeployJob, appDir, contextDir, imageTag string, node bool, logger *zap.Logger,
 ) (tarPath, buildOutput string, err error) {
 	logger.Info("building image with buildah", zap.String("deployment_id", job.DeploymentID), zap.String("image_tag", imageTag))
-	buildOutput, err = buildImageWithContext(ctx, appDir, contextDir, imageTag)
+	buildOutput, err = buildImageWithContext(ctx, appDir, contextDir, imageTag, node)
 	if err != nil {
 		return "", buildOutput, err
 	}
@@ -546,7 +641,7 @@ func truncate(s string, n int) string {
 // retryAsDynamic handles an SSR-mismatch build failure by retrying once through the
 // generic dynamic Node path — only when a "start" script proves a server entrypoint
 // actually exists, never a blind guess.
-func retryAsDynamic(ctx context.Context, appDir string, job domain.DeployJob, imageTag string, logger *zap.Logger) (string, error) {
+func retryAsDynamic(ctx context.Context, appDir, contextDir, pm string, job domain.DeployJob, imageTag string, logger *zap.Logger) (string, error) {
 	pkg, err := readPackageJSON(appDir)
 	if err != nil || pkg == nil || !hasStartScript(pkg) {
 		return "", errors.New(`no runnable server entrypoint found (no "start" script in package.json) — set deployment_type manually in project settings`)
@@ -555,12 +650,11 @@ func retryAsDynamic(ctx context.Context, appDir string, job domain.DeployJob, im
 	logger.Info("SSR mismatch: retrying once via generic dynamic path",
 		zap.String("deployment_id", job.DeploymentID))
 
-	pm := detectPackageManager(appDir)
-	if err := writeDockerfile(appDir, nodeBuilder, pm); err != nil {
+	if err := writeAppDockerfile(appDir, contextDir, nodeBuilder, pm); err != nil {
 		return "", fmt.Errorf("writing dynamic fallback Dockerfile: %w", err)
 	}
 
-	output, err := buildImage(ctx, appDir, imageTag)
+	output, err := buildImageWithContext(ctx, appDir, contextDir, imageTag, true)
 	if err != nil {
 		return "", fmt.Errorf("dynamic fallback build also failed: %w (output: %s)", err, truncate(output, maxCapturedOutputInError))
 	}
@@ -644,35 +738,23 @@ func ProcessDeployment(
 		return markFailed(ctx, repo, job, "application context rejected: "+err.Error())
 	}
 
-	builder, _, err := cloneAndPrepare(appDir, job, logger, false)
+	builder, pm, contextDir, err := prepareApp(repoPath, appDir, job, logger)
 	if err != nil {
 		return markFailed(ctx, repo, job, "clone/prepare failed: "+err.Error())
 	}
 	isStatic := builder.DefaultOutputDir != ""
-	contextDir, err := prepareBuildContext(repoPath, appDir, builder)
-	if err != nil {
-		return markFailed(ctx, repo, job, "build context rejected: "+err.Error())
-	}
-	if pm := detectPackageManager(appDir); pm == pkgManagerNPM &&
-		hasConfigFile(appDir, "package.json") && unlockedNPM(appDir) &&
-		os.Getenv("ALLOW_UNLOCKED_NPM_INSTALL") == "true" {
-		logger.Warn(
-			"unlocked npm install opted in: dependency resolution is not reproducible; install scripts remain disabled",
-			zap.String("deployment_id", job.DeploymentID),
-		)
-	}
 
 	const dockerBuildTimeout = 15 * time.Minute
 	buildCtx, cancel := context.WithTimeout(context.Background(), dockerBuildTimeout)
 	defer cancel()
 
-	tarPath, buildOutput, err := buildAndSaveImage(buildCtx, job, appDir, contextDir, imageTag, logger)
+	tarPath, buildOutput, err := buildAndSaveImage(buildCtx, job, appDir, contextDir, imageTag, nodeRecipe(builder), logger)
 	if err != nil {
 		if !strings.Contains(buildOutput, ssrMismatchSentinel) {
 			return markFailed(ctx, repo, job, "build failed: "+err.Error())
 		}
 
-		retryTarPath, retryErr := retryAsDynamic(buildCtx, appDir, job, imageTag, logger)
+		retryTarPath, retryErr := retryAsDynamic(buildCtx, appDir, contextDir, pm, job, imageTag, logger)
 		if retryErr != nil {
 			return markFailed(ctx, repo, job,
 				"detected server-side rendering (build succeeded but produced no static output): "+retryErr.Error())

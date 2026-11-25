@@ -50,7 +50,7 @@ func TestNativeBuildIntegration(t *testing.T) {
 				writeFile(t, app, "src/main.rs", "fn main() {assert_eq!(std::fs::read_to_string(\"static/root/index.html\").unwrap(),shared::message());println!(\"{}\",shared::message());}")
 				builder = &Builder{Name: langRust, Template: "dynamic/Dockerfile.rust.tmpl"}
 			}
-			if err := writeDockerfile(app, builder, pkgManagerNPM); err != nil {
+			if err := writeDockerfile(app, builder); err != nil {
 				t.Fatal(err)
 			}
 			contextDir, err := prepareBuildContext(root, app, builder)
@@ -60,7 +60,7 @@ func TestNativeBuildIntegration(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 			defer cancel()
 			tag := "localhost/zdfix-native-" + name + ":test"
-			if output, err := buildImageWithContext(ctx, app, contextDir, tag); err != nil {
+			if output, err := buildImageWithContext(ctx, app, contextDir, tag, false); err != nil {
 				t.Fatalf("build: %v\n%s", err, output)
 			}
 			container := "zdfix-fixture-" + name

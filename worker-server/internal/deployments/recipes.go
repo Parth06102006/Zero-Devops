@@ -14,8 +14,6 @@ var vitepressBuilder = &Builder{Name: "vitepress", Template: "static/Dockerfile.
 var laravelBuilder = &Builder{Name: "laravel", Template: "dynamic/Dockerfile.laravel.tmpl"}
 var nestBuilder = &Builder{Name: frameworkNestJS, Template: "dynamic/Dockerfile.node.tmpl"}
 
-type recipeSelectionError struct{ error }
-
 //nolint:gocyclo // Entry point resolution validates several independent Nest configuration sources.
 //nolint:gocritic // Return values are explicit to keep this helper easy to call.
 func nestEntrypoint(app string) (string, string, error) {
@@ -110,6 +108,10 @@ func selectRecipe(app string) (*Builder, error) {
 	p, err := readPackageJSON(app)
 	if err != nil {
 		return nil, nil
+	}
+	// A React Router server build uses Vite but produces build/server, not a static dist.
+	if hasDep(p, "@react-router/serve") && strings.HasPrefix(p.Scripts["start"], "react-router-serve ") {
+		return remixBuilder, nil
 	}
 	// Frameworks precede the libraries/tooling that implement them.
 	var found []*Builder

@@ -143,7 +143,7 @@ func TestCloneAndPrepare_WithNestedAppDir(t *testing.T) {
 	}
 
 	logger := zap.NewNop()
-	builder, pm, err := cloneAndPrepare(appDir, job, logger, false)
+	builder, pm, _, err := prepareApp(repoPath, appDir, job, logger)
 	if err != nil {
 		t.Fatalf("cloneAndPrepare failed: %v", err)
 	}
