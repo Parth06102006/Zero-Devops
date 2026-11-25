@@ -170,5 +170,28 @@
     "cross": 200,
     "local_ms": 368.769,
     "cross_ms": 25.337
+  },
+  {
+    "name": "gatsby-starter",
+    "repo": "gatsbyjs/gatsby-starter-default",
+    "sha": "e75499fb47c626b252879f37cadc4d5167dfd59e",
+    "framework": "gatsby",
+    "image_cmd": [
+      "docker-entrypoint.sh",
+      "serve",
+      "public",
+      "-l",
+      "9000"
+    ],
+    "archive_bytes": 189963264,
+    "build_export_seconds": 475.516107413,
+    "worker_seconds": 475.76895933802007,
+    "rx_bytes": 550763253,
+    "tx_bytes": 2479482,
+    "measurement": "gatsby-iteration-3",
+    "local": 200,
+    "cross": 200,
+    "local_ms": 95.32300000000001,
+    "cross_ms": 10.551
   }
 ]

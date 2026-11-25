@@ -395,6 +395,9 @@ func writeAppDockerfile(repoPath, owner string, builder *Builder, pm string) err
 		content, err = renderHTMLSite(repoPath, string(data))
 	} else {
 		content, err = renderRecipe(repoPath, owner, builder, pm, string(data))
+		if err == nil && builder == gatsbyBuilder && pm == pkgManagerNPM && owner == repoPath {
+			content, err = gatsbySharpBuild(repoPath, content)
+		}
 	}
 	if err != nil {
 		return err
