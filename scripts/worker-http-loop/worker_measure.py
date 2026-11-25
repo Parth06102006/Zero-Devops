@@ -2,12 +2,12 @@
 
 import fcntl
 import hashlib
+from ipaddress import IPv4Address
 import json
 import os
 from pathlib import Path
 import re
 import secrets
-import shutil
 import subprocess as sp
 import sys
 import time
@@ -55,6 +55,26 @@ def configure_builder(binary, ns, src, row):
         and not h["PortBindings"]
         and all(m["Type"] == "volume" for m in inspect["Mounts"])
         and list(inspect["NetworkSettings"]["Networks"]) == [ns]
+    )
+    # Curl follows redirects. Restrict its separate namespace before any project runs.
+    probe = json.loads(lab.docker("inspect", lab.P))[0]
+    probe_pid = probe["State"]["Pid"]
+    assert list(probe["NetworkSettings"]["Networks"]) == [ns]
+    assert lab.run("sudo", "-n", "readlink", f"/proc/{probe_pid}/ns/net") != lab.run(
+        "readlink", "/proc/self/ns/net"
+    )
+    ctl = ["sudo", "-n", "nsenter", "-t", str(probe_pid), "-n", "nft"]
+    target = IPv4Address(inspect["NetworkSettings"]["Networks"][ns]["IPAddress"])
+    table = "table inet zdloop_probe"
+    reset = (
+        f"delete {table}\n"
+        if table.encode() in lab.run(*ctl, "list", "tables").splitlines()
+        else ""
+    )
+    rules = f"{reset}{table} {{ chain output {{ type filter hook output priority filter; policy drop; ip daddr 127.0.0.11 accept; ip daddr {target} meta l4proto tcp accept; }}; }}\n"
+    lab.run(*ctl, "-f", "-", input=rules.encode())
+    assert b"policy drop" in lab.run(
+        *ctl, "list", "chain", "inet", "zdloop_probe", "output"
     )
     pid = inspect["State"]["Pid"]
     assert lab.run("sudo", "-n", "readlink", f"/proc/{pid}/ns/net") != lab.run(
@@ -220,10 +240,6 @@ def native_smoke(r, row, image, tag, ns, dest):
 
 
 def case(row, cache, binary, ns, dest, sha):
-    if (dest / "result.json").exists():
-        prior = json.loads((dest / "result.json").read_bytes())
-        assert prior["worker"] == sha and prior["sha"] == row["sha"]
-        return
     dest.mkdir(exist_ok=False, parents=True)
     lab.guard()
     r = {k: row[k] for k in ("name", "repo", "sha", "tree", "path", "probe", "marker")}
@@ -359,7 +375,7 @@ def main(cache, manifest, digest, sha, output):
         re.fullmatch(r"[a-z0-9_.-]+--[a-z0-9_.-]+", r["name"]) and r["fork"] is False
         for r in rows
     )
-    output.mkdir(exist_ok=True, parents=True)
+    output.mkdir(exist_ok=False, parents=True)
     lock = (cache / "measure.lock").open("a")
     fcntl.flock(lock, fcntl.LOCK_EX)
     binary = compile_overlay(output, sha)
