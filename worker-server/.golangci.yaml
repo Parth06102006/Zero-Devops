@@ -37,6 +37,7 @@ linters:
               - "$all"
             allow:
               - "$gostd"
+              - "go/build$"
               - "Zero_Devops"
               - "github.com/labstack/echo/v5"
               - "github.com/lib/pq"

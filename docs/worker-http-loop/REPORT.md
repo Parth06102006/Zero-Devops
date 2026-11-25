@@ -17,3 +17,9 @@ Fresh queue-free tests (unchanged pins and `/` markers from `docs/compat-50-2026
 **3/3 repaired in this targeted group**, not 3/50 new cases. Build sizes are exported Docker archive sizes, not registry transfer sizes. Latencies are one local-first smoke request per scope, not a load test. Voting app only tested rendering `/`, not voting or persistence. Raw build/runtime evidence is outside Git in the operator's private cache, `~/.cache/zero-devops/worker-http-loop/flask-iteration-1/`.
 
 The other Python failures are not covered by this rule. Both Django references served the page locally but returned 400 to the ordinary cross-container hostname. Whoogle used a project-specific startup script. This change does not relax host validation, provision runtime services, or mark any of those three resolved. Prisma generation and Gatsby/Sharp from `docs/FINAL_REPORT.md` remain separate, historically failed cases.
+
+## Task 2: Go command selection
+
+`mccutchen/go-httpbin` previously failed `go build .` with “no Go files in /app” in `dynamic/Dockerfile.go.tmpl`. The root still takes priority if it is a Linux main package; in its absence the worker accepts a single `cmd/<name>` main package in the same module. Several commands require explicit `go_package`; this does **not** resolve Podinfo's selection between its service and CLI. Explicit choices still win. No source code was moved.
+
+The pinned go-httpbin image now returns 200 and the expected `headers` marker on `/get` locally and across containers. Build/export 99.42 s, archive 19.85 MiB, RX/TX 75,398,073 / 124,603 bytes; local/cross request times 8.28 / 4.23 ms. Evidence: private cache `targets-iteration-1/mccutchen-go-httpbin/`.

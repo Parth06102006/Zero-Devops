@@ -190,7 +190,10 @@ func renderGoBuild(appDir, content string) (string, error) {
 	}
 	target := options.GoPackage
 	if target == "" {
-		target = "."
+		target, err = defaultGoTarget(appDir)
+		if err != nil {
+			return "", err
+		}
 	}
 	if filepath.IsAbs(target) || !safeBuildPath.MatchString(target) || strings.HasPrefix(target, "-") || strings.Contains(target, "...") {
 		return "", errors.New("go_package must be one local package path")
