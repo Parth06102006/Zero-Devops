@@ -1,0 +1,19 @@
+# Worker HTTP compatibility loop
+
+Base: local `fix-builds` at `d0bb8bc`. This report separates repairs on old cases from the new 50-repository campaign. An exported archive is not a pass: the unmodified app must run its generated image command and return a final 2xx with the pinned expected content on both loopback and a separate container. No production deployment or upload is implied.
+
+## Task 2: pip Flask entrypoint
+
+All three cases previously produced an image with `CMD ["python", "main.py"]`, but no such file or HTTP listener. Independent ordinary builds served the same pins. The failing worker recipe was `worker-server/templates/dynamic/Dockerfile.python.tmpl`. For the conventional root `app.py` exporting `app = Flask(...)`, the pip recipe now serves `app:app` with Gunicorn on port 8000. Existing `main.py`, an explicit runtime command and non-pip/locked environments keep their previous behavior. We did not switch all Python projects to a Flask development server or guess entrypoints from arbitrary filenames.
+
+Fresh queue-free tests (unchanged pins and `/` markers from `docs/compat-50-2026-11-25/manifest.json`):
+
+| Previously failed app | Expected content | Local / separate HTTP | Build + export s | Archive MiB | Local / separate latency ms | Build RX / TX bytes |
+|---|---|---|---:|---:|---:|---:|
+| Azure-Samples/python-docs-hello-world | `Hello, World!` | 200 / 200 | 20.97 | 124.77 | 18.09 / 4.06 | 44811400 / 151182 |
+| kodekloudhub/webapp-color | `Hello` | 200 / 200 | 20.66 | 124.77 | 29.91 / 3.56 | 44781015 / 136488 |
+| dockersamples/example-voting-app (`vote`) | `Cats` | 200 / 200 | 23.19 | 131.38 | 24.64 / 6.22 | 45663128 / 192636 |
+
+**3/3 repaired in this targeted group**, not 3/50 new cases. Build sizes are exported Docker archive sizes, not registry transfer sizes. Latencies are one local-first smoke request per scope, not a load test. Voting app only tested rendering `/`, not voting or persistence. Raw build/runtime evidence is outside Git in the operator's private cache, `~/.cache/zero-devops/worker-http-loop/flask-iteration-1/`.
+
+The other Python failures are not covered by this rule. Both Django references served the page locally but returned 400 to the ordinary cross-container hostname. Whoogle used a project-specific startup script. This change does not relax host validation, provision runtime services, or mark any of those three resolved. Prisma generation and Gatsby/Sharp from `docs/FINAL_REPORT.md` remain separate, historically failed cases.

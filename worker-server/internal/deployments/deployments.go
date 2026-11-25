@@ -491,6 +491,9 @@ func renderRecipe(repoPath, owner string, builder *Builder, pm, content string) 
 	if err != nil {
 		return "", err
 	}
+	if builder.Name == langPython {
+		content = flaskRuntime(repoPath, pm, content, options)
+	}
 	outDir, err := recipeOutput(repoPath, builder, options)
 	if err != nil {
 		return "", err
