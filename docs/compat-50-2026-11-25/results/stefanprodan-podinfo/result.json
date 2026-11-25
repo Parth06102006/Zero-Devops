@@ -1,0 +1,19 @@
+{
+  "name": "stefanprodan-podinfo",
+  "repo": "stefanprodan/podinfo",
+  "sha": "f72ffd4ae4a46714908911d9c56f0e5f04be8b4a",
+  "group": "new",
+  "started": "2026-11-25T17:02:38.964059+00:00",
+  "success": false,
+  "worker_seconds": 58.80629839899484,
+  "rx_bytes": 114119281,
+  "tx_bytes": 717022,
+  "build_export_seconds": 58.612813428,
+  "context": "/tmp/src",
+  "error": "exit status 1",
+  "framework": "go",
+  "manager": "npm",
+  "stage": "image-build",
+  "outcome": "build-failed",
+  "finished": "2026-11-25T17:03:39.150245+00:00"
+}

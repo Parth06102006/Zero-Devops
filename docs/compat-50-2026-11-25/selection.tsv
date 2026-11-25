@@ -1,0 +1,46 @@
+repo	path	probe	marker
+traefik/whoami	.	/	Hostname:
+mccutchen/go-httpbin	.	/get	"headers"
+hashicorp/http-echo	.	/	hello-world
+stefanprodan/podinfo	.	/version	version
+docker/getting-started-app	.	/	Todo App
+docker/welcome-to-docker	.	/	Welcome to Docker
+mendhak/docker-http-https-echo	.	/	"method"
+Ealenn/Echo-Server	.	/	"request"
+nginxinc/NGINX-Demos	nginx-hello	/	Server&nbsp;address:
+dockersamples/example-voting-app	vote	/	Cats
+paulbouwer/hello-kubernetes	src/app	/	Hello world!
+okteto/go-getting-started	.	/	Hello World
+heroku/node-js-getting-started	.	/	Heroku
+heroku/python-getting-started	.	/	Heroku
+heroku/go-getting-started	.	/	Heroku
+heroku/java-getting-started	.	/	Heroku
+spring-guides/gs-spring-boot	complete	/	Greetings from Spring Boot
+kodekloudhub/webapp-color	.	/	Hello
+GoogleCloudPlatform/cloud-run-samples	helloworld-shell	/	Hello World!
+Azure-Samples/nodejs-docs-hello-world	.	/	Hello World
+Azure-Samples/python-docs-hello-world	.	/	Hello, World!
+filebrowser/filebrowser	.	/	File Browser
+owncast/owncast	.	/	Owncast
+CorentinTh/it-tools	.	/	IT Tools
+benbusby/whoogle-search	.	/	Whoogle
+PrivateBin/PrivateBin	.	/	PrivateBin
+sissbruecker/linkding	.	/	linkding
+bastienwirtz/homer	.	/	Homer
+pawelmalak/flame	.	/	Flame
+lissy93/dashy	.	/	Dashy
+usememos/memos	.	/	Memos
+hedgedoc/hedgedoc	frontend	/	HedgeDoc
+glanceapp/glance	.	/	Glance
+gabrielecirulli/2048	.	/	2048
+Hextris/hextris	.	/	Hextris
+ellisonleao/clumsy-bird	.	/	Clumsy Bird
+mozilla/BrowserQuest	.	/	BrowserQuest
+chvin/react-tetris	.	/	俄罗斯方块
+jakesgordon/javascript-tetris	.	/	Javascript Tetris
+1j01/jspaint	.	/	JS Paint
+hoppscotch/hoppscotch	packages/hoppscotch-selfhost-web	/	Hoppscotch
+shlinkio/shlink-web-client	.	/	Shlink
+jgraph/drawio	src/main/webapp	/	Online Diagram Software
+librespeed/speedtest	.	/	LibreSpeed
+plausible/analytics	.	/	Plausible

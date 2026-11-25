@@ -1,0 +1,28 @@
+{
+  "name": "librespeed-speedtest",
+  "repo": "librespeed/speedtest",
+  "sha": "a19536661e937535c4adbd74fe00af5aad34c152",
+  "group": "new",
+  "started": "2026-11-25T17:53:49.020013+00:00",
+  "success": false,
+  "worker_seconds": 19.39047078299336,
+  "rx_bytes": 63175495,
+  "tx_bytes": 119192,
+  "archive_bytes": 225330688,
+  "build_export_seconds": 19.173652668,
+  "context": "/tmp/src",
+  "framework": "node",
+  "manager": "npm",
+  "stage": "built",
+  "image_cmd": [
+    "docker-entrypoint.sh",
+    "npm",
+    "start"
+  ],
+  "local": null,
+  "cross": null,
+  "port": null,
+  "listeners": [],
+  "outcome": "startup-no-listener",
+  "finished": "2026-11-25T17:54:13.101499+00:00"
+}

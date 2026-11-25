@@ -1,0 +1,28 @@
+{
+  "name": "mendhak-docker-http-https-echo",
+  "repo": "mendhak/docker-http-https-echo",
+  "sha": "184fd2ab87a9dfbac4d25f1260f6028df855aead",
+  "group": "new",
+  "started": "2026-11-25T17:06:51.240767+00:00",
+  "success": false,
+  "worker_seconds": 24.13774750599987,
+  "rx_bytes": 66223892,
+  "tx_bytes": 277587,
+  "archive_bytes": 190919680,
+  "build_export_seconds": 23.91926426,
+  "context": "/tmp/src",
+  "framework": "node",
+  "manager": "npm",
+  "stage": "built",
+  "image_cmd": [
+    "docker-entrypoint.sh",
+    "npm",
+    "start"
+  ],
+  "local": null,
+  "cross": null,
+  "port": null,
+  "listeners": [],
+  "outcome": "startup-no-listener",
+  "finished": "2026-11-25T17:07:20.868309+00:00"
+}

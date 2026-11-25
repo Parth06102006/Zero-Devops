@@ -1,0 +1,53 @@
+{
+  "name": "privatebin-privatebin",
+  "repo": "PrivateBin/PrivateBin",
+  "sha": "cebea8468e833f651021154cb6be6afee47f23e9",
+  "group": "new",
+  "started": "2026-11-25T17:28:53.203824+00:00",
+  "success": true,
+  "worker_seconds": 25.997856378002325,
+  "rx_bytes": 118752253,
+  "tx_bytes": 349668,
+  "archive_bytes": 118178816,
+  "build_export_seconds": 25.820252993,
+  "context": "/tmp/src",
+  "framework": "php",
+  "manager": "npm",
+  "stage": "built",
+  "image_cmd": [
+    "docker-php-entrypoint",
+    "sh",
+    "-c",
+    "php -S 0.0.0.0:8080 -t $( [ -d public ] && echo public || echo . )"
+  ],
+  "local": {
+    "ok": true,
+    "port": 8080,
+    "status": 200,
+    "curl_rc": 0,
+    "seconds": 0.026705,
+    "ttfb_seconds": 0.024569,
+    "bytes": 23070,
+    "effective": "http://127.0.0.1:8080/",
+    "sha256": "ab0b1864fa71c8a06b2d15279d676e2b4e374fdb4372a20ca9731f0966c3e73e",
+    "marker": true
+  },
+  "cross": {
+    "ok": true,
+    "port": 8080,
+    "status": 200,
+    "curl_rc": 0,
+    "seconds": 0.006944,
+    "ttfb_seconds": 0.004853,
+    "bytes": 23078,
+    "effective": "http://zd50-dd5fe43-case:8080/",
+    "sha256": "4de1313e4ae6c6965f40222a700539921c7eea35388549e42491b916f6c27482",
+    "marker": true
+  },
+  "port": 8080,
+  "listeners": [
+    8080
+  ],
+  "outcome": "http-pass",
+  "finished": "2026-11-25T17:29:22.710293+00:00"
+}

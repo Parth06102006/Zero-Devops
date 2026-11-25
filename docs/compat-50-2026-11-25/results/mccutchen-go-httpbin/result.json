@@ -1,0 +1,19 @@
+{
+  "name": "mccutchen-go-httpbin",
+  "repo": "mccutchen/go-httpbin",
+  "sha": "8b1bc1433750404fefd2a419cda3720d3088701b",
+  "group": "new",
+  "started": "2026-11-25T17:01:16.263265+00:00",
+  "success": false,
+  "worker_seconds": 16.039561404002598,
+  "rx_bytes": 71759055,
+  "tx_bytes": 141572,
+  "build_export_seconds": 15.705545035,
+  "context": "/tmp/src",
+  "error": "exit status 1",
+  "framework": "go",
+  "manager": "npm",
+  "stage": "image-build",
+  "outcome": "build-failed",
+  "finished": "2026-11-25T17:01:33.908460+00:00"
+}

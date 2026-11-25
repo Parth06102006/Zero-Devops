@@ -1,0 +1,52 @@
+{
+  "name": "azure-samples-nodejs-docs-hello-world",
+  "repo": "Azure-Samples/nodejs-docs-hello-world",
+  "sha": "ab8695145fc34326f6b31b5d55eef4f7e22e7f18",
+  "group": "new",
+  "started": "2026-11-25T17:19:02.956350+00:00",
+  "success": true,
+  "worker_seconds": 29.380958032008493,
+  "rx_bytes": 67616497,
+  "tx_bytes": 261121,
+  "archive_bytes": 198969344,
+  "build_export_seconds": 29.179350342,
+  "context": "/tmp/src",
+  "framework": "node",
+  "manager": "npm",
+  "stage": "built",
+  "image_cmd": [
+    "docker-entrypoint.sh",
+    "npm",
+    "start"
+  ],
+  "local": {
+    "ok": true,
+    "port": 3000,
+    "status": 200,
+    "curl_rc": 0,
+    "seconds": 0.017029,
+    "ttfb_seconds": 0.016983,
+    "bytes": 12,
+    "effective": "http://127.0.0.1:3000/",
+    "sha256": "7f83b1657ff1fc53b92dc18148a1d65dfc2d4b1fa3d677284addd200126d9069",
+    "marker": true
+  },
+  "cross": {
+    "ok": true,
+    "port": 3000,
+    "status": 200,
+    "curl_rc": 0,
+    "seconds": 0.003947,
+    "ttfb_seconds": 0.00391,
+    "bytes": 12,
+    "effective": "http://zd50-dd5fe43-case:3000/",
+    "sha256": "7f83b1657ff1fc53b92dc18148a1d65dfc2d4b1fa3d677284addd200126d9069",
+    "marker": true
+  },
+  "port": 3000,
+  "listeners": [
+    3000
+  ],
+  "outcome": "http-pass",
+  "finished": "2026-11-25T17:19:36.487180+00:00"
+}

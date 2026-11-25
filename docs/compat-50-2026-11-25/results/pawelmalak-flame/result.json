@@ -1,0 +1,28 @@
+{
+  "name": "pawelmalak-flame",
+  "repo": "pawelmalak/flame",
+  "sha": "3e03c25138df4321143c4fbd1a99468ff375ebb2",
+  "group": "new",
+  "started": "2026-11-25T17:30:59.192274+00:00",
+  "success": false,
+  "worker_seconds": 61.40778947700164,
+  "rx_bytes": 79977655,
+  "tx_bytes": 518338,
+  "archive_bytes": 279611392,
+  "build_export_seconds": 61.223577571,
+  "context": "/tmp/src",
+  "framework": "node",
+  "manager": "npm",
+  "stage": "built",
+  "image_cmd": [
+    "docker-entrypoint.sh",
+    "npm",
+    "start"
+  ],
+  "local": null,
+  "cross": null,
+  "port": null,
+  "listeners": [],
+  "outcome": "startup-no-listener",
+  "finished": "2026-11-25T17:32:04.607643+00:00"
+}

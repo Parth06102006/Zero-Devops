@@ -1,0 +1,53 @@
+{
+  "name": "fumadocs-next-min",
+  "repo": "fuma-nama/fumadocs",
+  "sha": "d273bbf450b14f71d129f4ce0fadfec60b348555",
+  "group": "retest",
+  "started": "2026-11-25T16:50:04.693813+00:00",
+  "success": true,
+  "worker_seconds": 484.9033420009946,
+  "rx_bytes": 622866919,
+  "tx_bytes": 3200613,
+  "archive_bytes": 892850176,
+  "build_export_seconds": 484.641426179,
+  "context": "/tmp/src",
+  "framework": "nextjs",
+  "manager": "pnpm",
+  "stage": "built",
+  "image_cmd": [
+    "docker-entrypoint.sh",
+    "npm",
+    "run",
+    "start"
+  ],
+  "local": {
+    "ok": true,
+    "port": 3000,
+    "status": 200,
+    "curl_rc": 0,
+    "seconds": 0.485318,
+    "ttfb_seconds": 0.485197,
+    "bytes": 46649,
+    "effective": "http://127.0.0.1:3000/docs",
+    "sha256": "6cc5673c7ceef9229ea3e7e9027086273f8fed42eda1492d74309fbbcb530c99",
+    "marker": true
+  },
+  "cross": {
+    "ok": true,
+    "port": 3000,
+    "status": 200,
+    "curl_rc": 0,
+    "seconds": 0.01738,
+    "ttfb_seconds": 0.017185,
+    "bytes": 46649,
+    "effective": "http://zd50-dd5fe43-case:3000/docs",
+    "sha256": "6cc5673c7ceef9229ea3e7e9027086273f8fed42eda1492d74309fbbcb530c99",
+    "marker": true
+  },
+  "port": 3000,
+  "listeners": [
+    3000
+  ],
+  "outcome": "http-pass",
+  "finished": "2026-11-25T16:58:17.147174+00:00"
+}

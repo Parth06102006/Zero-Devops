@@ -1,0 +1,28 @@
+{
+  "name": "ellisonleao-clumsy-bird",
+  "repo": "ellisonleao/clumsy-bird",
+  "sha": "fae3d487d5102af29fb3f78431cbd45e9b83aed3",
+  "group": "new",
+  "started": "2026-11-25T17:39:03.237208+00:00",
+  "success": false,
+  "worker_seconds": 92.08411482599331,
+  "rx_bytes": 83962367,
+  "tx_bytes": 295217,
+  "archive_bytes": 311969792,
+  "build_export_seconds": 91.714434493,
+  "context": "/tmp/src",
+  "framework": "node",
+  "manager": "npm",
+  "stage": "built",
+  "image_cmd": [
+    "docker-entrypoint.sh",
+    "npm",
+    "start"
+  ],
+  "local": null,
+  "cross": null,
+  "port": null,
+  "listeners": [],
+  "outcome": "startup-no-listener",
+  "finished": "2026-11-25T17:40:39.610293+00:00"
+}

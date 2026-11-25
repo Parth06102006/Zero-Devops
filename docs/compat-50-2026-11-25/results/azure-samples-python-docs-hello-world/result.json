@@ -1,0 +1,27 @@
+{
+  "name": "azure-samples-python-docs-hello-world",
+  "repo": "Azure-Samples/python-docs-hello-world",
+  "sha": "88e10137a9c852d02b3ca4b0a5cac46c419b55d9",
+  "group": "new",
+  "started": "2026-11-25T17:19:38.567281+00:00",
+  "success": false,
+  "worker_seconds": 20.645312204986112,
+  "rx_bytes": 44518144,
+  "tx_bytes": 144822,
+  "archive_bytes": 128619520,
+  "build_export_seconds": 20.407280403,
+  "context": "/tmp/src",
+  "framework": "python",
+  "manager": "pip",
+  "stage": "built",
+  "image_cmd": [
+    "python",
+    "main.py"
+  ],
+  "local": null,
+  "cross": null,
+  "port": null,
+  "listeners": [],
+  "outcome": "startup-no-listener",
+  "finished": "2026-11-25T17:20:02.742033+00:00"
+}

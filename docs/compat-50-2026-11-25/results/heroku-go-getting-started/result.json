@@ -1,0 +1,26 @@
+{
+  "name": "heroku-go-getting-started",
+  "repo": "heroku/go-getting-started",
+  "sha": "ac7df2489d66d682932300505875841d71f2c50e",
+  "group": "new",
+  "started": "2026-11-25T17:11:51.623756+00:00",
+  "success": false,
+  "worker_seconds": 176.39611177201732,
+  "rx_bytes": 118901791,
+  "tx_bytes": 645824,
+  "archive_bytes": 40391680,
+  "build_export_seconds": 176.190802052,
+  "context": "/tmp/src",
+  "framework": "go",
+  "manager": "npm",
+  "stage": "built",
+  "image_cmd": [
+    "/app/app"
+  ],
+  "local": null,
+  "cross": null,
+  "port": null,
+  "listeners": [],
+  "outcome": "startup-no-listener",
+  "finished": "2026-11-25T17:14:51.139923+00:00"
+}

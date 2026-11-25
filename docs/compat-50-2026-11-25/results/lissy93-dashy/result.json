@@ -1,0 +1,55 @@
+{
+  "name": "lissy93-dashy",
+  "repo": "lissy93/dashy",
+  "sha": "ea81d6cbdcb56b81fc20e2b466f6af6a8ad42293",
+  "group": "new",
+  "started": "2026-11-25T17:32:07.730883+00:00",
+  "success": true,
+  "worker_seconds": 143.12551234199782,
+  "rx_bytes": 334644520,
+  "tx_bytes": 932580,
+  "archive_bytes": 198969856,
+  "build_export_seconds": 142.951702005,
+  "context": "/tmp/src",
+  "framework": "vite",
+  "manager": "yarn",
+  "stage": "built",
+  "image_cmd": [
+    "docker-entrypoint.sh",
+    "serve",
+    "-s",
+    "dist",
+    "-l",
+    "4173"
+  ],
+  "local": {
+    "ok": true,
+    "port": 4173,
+    "status": 200,
+    "curl_rc": 0,
+    "seconds": 0.126674,
+    "ttfb_seconds": 0.126627,
+    "bytes": 2928,
+    "effective": "http://127.0.0.1:4173/",
+    "sha256": "ff131f2bf25628922cdaa1dfe5e4ac3b84f4ad1d5ae99b5b528d6e9129096fa3",
+    "marker": true
+  },
+  "cross": {
+    "ok": true,
+    "port": 4173,
+    "status": 200,
+    "curl_rc": 0,
+    "seconds": 0.011031,
+    "ttfb_seconds": 0.010984,
+    "bytes": 2928,
+    "effective": "http://zd50-dd5fe43-case:4173/",
+    "sha256": "ff131f2bf25628922cdaa1dfe5e4ac3b84f4ad1d5ae99b5b528d6e9129096fa3",
+    "marker": true
+  },
+  "port": 4173,
+  "listeners": [
+    4173
+  ],
+  "outcome": "http-pass",
+  "finished": "2026-11-25T17:34:36.836933+00:00"
+}

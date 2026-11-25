@@ -1,0 +1,28 @@
+{
+  "name": "ealenn-echo-server",
+  "repo": "Ealenn/Echo-Server",
+  "sha": "2b735482f942cbd889f1d49f3ff892364d0519ac",
+  "group": "new",
+  "started": "2026-11-25T17:07:22.966624+00:00",
+  "success": false,
+  "worker_seconds": 56.58478946299874,
+  "rx_bytes": 79598113,
+  "tx_bytes": 664166,
+  "archive_bytes": 195281920,
+  "build_export_seconds": 56.400344879,
+  "context": "/tmp/src",
+  "framework": "node",
+  "manager": "npm",
+  "stage": "built",
+  "image_cmd": [
+    "docker-entrypoint.sh",
+    "npm",
+    "start"
+  ],
+  "local": null,
+  "cross": null,
+  "port": null,
+  "listeners": [],
+  "outcome": "startup-no-listener",
+  "finished": "2026-11-25T17:08:23.905857+00:00"
+}

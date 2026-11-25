@@ -1,0 +1,50 @@
+{
+  "name": "googlecloudplatform-cloud-run-samples",
+  "repo": "GoogleCloudPlatform/cloud-run-samples",
+  "sha": "cd2eb7eb188daf9bf482e6d100777e98d6aba00c",
+  "group": "new",
+  "started": "2026-11-25T17:18:23.573887+00:00",
+  "success": false,
+  "worker_seconds": 33.72660274998634,
+  "rx_bytes": 130493976,
+  "tx_bytes": 246948,
+  "archive_bytes": 14688768,
+  "build_export_seconds": 33.353141908,
+  "context": "/tmp/src/helloworld-shell",
+  "framework": "go",
+  "manager": "npm",
+  "stage": "built",
+  "image_cmd": [
+    "/app/app"
+  ],
+  "local": {
+    "ok": false,
+    "port": 8080,
+    "status": 500,
+    "curl_rc": 0,
+    "seconds": 0.003239,
+    "ttfb_seconds": 0.003219,
+    "bytes": 0,
+    "effective": "http://127.0.0.1:8080/",
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "marker": false
+  },
+  "cross": {
+    "ok": false,
+    "port": 8080,
+    "status": 500,
+    "curl_rc": 0,
+    "seconds": 0.003088,
+    "ttfb_seconds": 0.003072,
+    "bytes": 0,
+    "effective": "http://zd50-dd5fe43-case:8080/",
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "marker": false
+  },
+  "port": 8080,
+  "listeners": [
+    8080
+  ],
+  "outcome": "http-failed",
+  "finished": "2026-11-25T17:19:00.949283+00:00"
+}

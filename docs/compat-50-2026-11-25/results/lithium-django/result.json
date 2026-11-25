@@ -1,0 +1,27 @@
+{
+  "name": "lithium-django",
+  "repo": "wsvincent/lithium",
+  "sha": "063b54bd740750d5a46e2ede6c207eb93bd6e667",
+  "group": "retest",
+  "started": "2026-11-25T16:58:24.398720+00:00",
+  "success": false,
+  "worker_seconds": 46.40869912499329,
+  "rx_bytes": 80984398,
+  "tx_bytes": 303707,
+  "archive_bytes": 229756416,
+  "build_export_seconds": 46.235509799,
+  "context": "/tmp/src",
+  "framework": "python",
+  "manager": "uv",
+  "stage": "built",
+  "image_cmd": [
+    "python",
+    "main.py"
+  ],
+  "local": null,
+  "cross": null,
+  "port": null,
+  "listeners": [],
+  "outcome": "startup-no-listener",
+  "finished": "2026-11-25T16:59:15.027915+00:00"
+}

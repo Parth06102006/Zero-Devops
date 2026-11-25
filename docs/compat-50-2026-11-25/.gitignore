@@ -1,0 +1,5 @@
+__pycache__/
+runner.pid
+runner.lock
+screen.json
+*.log

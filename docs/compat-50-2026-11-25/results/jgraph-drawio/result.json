@@ -1,0 +1,15 @@
+{
+  "name": "jgraph-drawio",
+  "repo": "jgraph/drawio",
+  "sha": "f411a11f4f6b8994d869bdbc45f4d4d9e2284f34",
+  "group": "new",
+  "started": "2026-11-25T17:53:43.669729+00:00",
+  "success": false,
+  "worker_seconds": 0.18183209199924022,
+  "rx_bytes": 0,
+  "tx_bytes": 0,
+  "error": "no framework detected",
+  "stage": "prepare",
+  "outcome": "prepare-failed",
+  "finished": "2026-11-25T17:53:47.852231+00:00"
+}

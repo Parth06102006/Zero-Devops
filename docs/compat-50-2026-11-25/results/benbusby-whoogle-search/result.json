@@ -1,0 +1,27 @@
+{
+  "name": "benbusby-whoogle-search",
+  "repo": "benbusby/whoogle-search",
+  "sha": "0543f86528678ab60a20b3049483975add6b6e40",
+  "group": "new",
+  "started": "2026-11-25T17:27:57.983665+00:00",
+  "success": false,
+  "worker_seconds": 49.89639114102465,
+  "rx_bytes": 60159968,
+  "tx_bytes": 274928,
+  "archive_bytes": 183218176,
+  "build_export_seconds": 49.722156807,
+  "context": "/tmp/src",
+  "framework": "python",
+  "manager": "pip",
+  "stage": "built",
+  "image_cmd": [
+    "python",
+    "main.py"
+  ],
+  "local": null,
+  "cross": null,
+  "port": null,
+  "listeners": [],
+  "outcome": "startup-no-listener",
+  "finished": "2026-11-25T17:28:51.058536+00:00"
+}

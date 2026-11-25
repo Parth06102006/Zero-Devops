@@ -1,0 +1,19 @@
+{
+  "name": "filebrowser-filebrowser",
+  "repo": "filebrowser/filebrowser",
+  "sha": "833d908884d5c801f30f5c098d7977177eb3a36b",
+  "group": "new",
+  "started": "2026-11-25T17:20:03.958702+00:00",
+  "success": false,
+  "worker_seconds": 67.09121281901025,
+  "rx_bytes": 216465030,
+  "tx_bytes": 1616930,
+  "build_export_seconds": 66.865583789,
+  "context": "/tmp/src",
+  "error": "exit status 1",
+  "framework": "go",
+  "manager": "npm",
+  "stage": "image-build",
+  "outcome": "build-failed",
+  "finished": "2026-11-25T17:21:12.489497+00:00"
+}

@@ -1,0 +1,52 @@
+{
+  "name": "heroku-node-js-getting-started",
+  "repo": "heroku/node-js-getting-started",
+  "sha": "d33649d5edae61fc766fe6d47e530c475c05a7a0",
+  "group": "new",
+  "started": "2026-11-25T17:10:41.835734+00:00",
+  "success": true,
+  "worker_seconds": 21.842031592008425,
+  "rx_bytes": 64089717,
+  "tx_bytes": 166579,
+  "archive_bytes": 180904448,
+  "build_export_seconds": 21.632558333,
+  "context": "/tmp/src",
+  "framework": "node",
+  "manager": "npm",
+  "stage": "built",
+  "image_cmd": [
+    "docker-entrypoint.sh",
+    "npm",
+    "start"
+  ],
+  "local": {
+    "ok": true,
+    "port": 5006,
+    "status": 200,
+    "curl_rc": 0,
+    "seconds": 0.047568,
+    "ttfb_seconds": 0.047351,
+    "bytes": 9109,
+    "effective": "http://127.0.0.1:5006/",
+    "sha256": "fef0d565b55d8584a146ca393f9b3e4f4f768c171304f00af9006a5ef67ed203",
+    "marker": true
+  },
+  "cross": {
+    "ok": true,
+    "port": 5006,
+    "status": 200,
+    "curl_rc": 0,
+    "seconds": 0.007214,
+    "ttfb_seconds": 0.007163,
+    "bytes": 9109,
+    "effective": "http://zd50-dd5fe43-case:5006/",
+    "sha256": "fef0d565b55d8584a146ca393f9b3e4f4f768c171304f00af9006a5ef67ed203",
+    "marker": true
+  },
+  "port": 5006,
+  "listeners": [
+    5006
+  ],
+  "outcome": "http-pass",
+  "finished": "2026-11-25T17:11:08.340921+00:00"
+}

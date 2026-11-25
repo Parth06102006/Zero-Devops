@@ -1,0 +1,50 @@
+{
+  "name": "traefik-whoami",
+  "repo": "traefik/whoami",
+  "sha": "1ce75d01b6978863647da42557a707a479da3a51",
+  "group": "new",
+  "started": "2026-11-25T16:59:18.104067+00:00",
+  "success": true,
+  "worker_seconds": 114.03777438899851,
+  "rx_bytes": 92175019,
+  "tx_bytes": 394033,
+  "archive_bytes": 25819136,
+  "build_export_seconds": 113.82059666,
+  "context": "/tmp/src",
+  "framework": "go",
+  "manager": "npm",
+  "stage": "built",
+  "image_cmd": [
+    "/app/app"
+  ],
+  "local": {
+    "ok": true,
+    "port": 80,
+    "status": 200,
+    "curl_rc": 0,
+    "seconds": 0.002314,
+    "ttfb_seconds": 0.00228,
+    "bytes": 161,
+    "effective": "http://127.0.0.1:80/",
+    "sha256": "5c78a24f283cc4a28615e75bf0ae3e71f0b3a76404d68d931225a912baac0fe8",
+    "marker": true
+  },
+  "cross": {
+    "ok": true,
+    "port": 80,
+    "status": 200,
+    "curl_rc": 0,
+    "seconds": 0.003354,
+    "ttfb_seconds": 0.003307,
+    "bytes": 170,
+    "effective": "http://zd50-dd5fe43-case:80/",
+    "sha256": "8f5d049266af6b81b1031ede1e3d4e82cdddfe9b0ed4ff63929646657db92ceb",
+    "marker": true
+  },
+  "port": 80,
+  "listeners": [
+    80
+  ],
+  "outcome": "http-pass",
+  "finished": "2026-11-25T17:01:15.185541+00:00"
+}

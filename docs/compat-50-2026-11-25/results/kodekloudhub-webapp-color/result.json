@@ -1,0 +1,27 @@
+{
+  "name": "kodekloudhub-webapp-color",
+  "repo": "kodekloudhub/webapp-color",
+  "sha": "a7771de37e382b2c2e76293c858cb5a70f9a0d43",
+  "group": "new",
+  "started": "2026-11-25T17:18:00.434179+00:00",
+  "success": false,
+  "worker_seconds": 19.231810073019005,
+  "rx_bytes": 44476553,
+  "tx_bytes": 127549,
+  "archive_bytes": 128618496,
+  "build_export_seconds": 19.072398277,
+  "context": "/tmp/src",
+  "framework": "python",
+  "manager": "pip",
+  "stage": "built",
+  "image_cmd": [
+    "python",
+    "main.py"
+  ],
+  "local": null,
+  "cross": null,
+  "port": null,
+  "listeners": [],
+  "outcome": "startup-no-listener",
+  "finished": "2026-11-25T17:18:22.386818+00:00"
+}
