@@ -250,6 +250,7 @@ var pythonPackageManagers = []struct {
 }
 
 type packageJSON struct {
+	Prisma          json.RawMessage   `json:"prisma"`
 	PackageManager  string            `json:"packageManager"`
 	Workspaces      json.RawMessage   `json:"workspaces"`
 	Engines         map[string]string `json:"engines"`

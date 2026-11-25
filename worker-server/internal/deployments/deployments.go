@@ -413,7 +413,10 @@ func nodeBuildSteps(repoPath, owner string, builder *Builder, pm, content string
 		if pkg.Scripts["build"] == "" {
 			// A plain JavaScript service has no compiler or dist directory.
 			_, runtime, _ := strings.Cut(content, "\nFROM ")
-			content = "FROM " + strings.Replace(runtime, "COPY --from=builder /app/dist ./dist", "COPY . .", 1)
+			return "FROM " + strings.Replace(runtime, "COPY --from=builder /app/dist ./dist", "COPY . .", 1), nil
+		}
+		if pm == pkgManagerNPM {
+			return classicPrismaRecipe(repoPath, pkg, nxRuntime(repoPath, pkg, content))
 		}
 	}
 	if owner != repoPath {
