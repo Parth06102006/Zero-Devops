@@ -1,0 +1,174 @@
+[
+  {
+    "name": "azure-samples-python-docs-hello-world",
+    "repo": "Azure-Samples/python-docs-hello-world",
+    "sha": "88e10137a9c852d02b3ca4b0a5cac46c419b55d9",
+    "framework": "python",
+    "image_cmd": [
+      "gunicorn",
+      "--bind",
+      "0.0.0.0:8000",
+      "app:app"
+    ],
+    "archive_bytes": 130829824,
+    "build_export_seconds": 20.970238342000002,
+    "worker_seconds": 21.142756040993845,
+    "rx_bytes": 44811400,
+    "tx_bytes": 151182,
+    "measurement": "flask-iteration-1",
+    "local": 200,
+    "cross": 200,
+    "local_ms": 18.093,
+    "cross_ms": 4.061
+  },
+  {
+    "name": "kodekloudhub-webapp-color",
+    "repo": "kodekloudhub/webapp-color",
+    "sha": "a7771de37e382b2c2e76293c858cb5a70f9a0d43",
+    "framework": "python",
+    "image_cmd": [
+      "gunicorn",
+      "--bind",
+      "0.0.0.0:8000",
+      "app:app"
+    ],
+    "archive_bytes": 130828800,
+    "build_export_seconds": 20.664072925,
+    "worker_seconds": 20.84645643699332,
+    "rx_bytes": 44781015,
+    "tx_bytes": 136488,
+    "measurement": "flask-iteration-1",
+    "local": 200,
+    "cross": 200,
+    "local_ms": 29.905,
+    "cross_ms": 3.561
+  },
+  {
+    "name": "dockersamples-example-voting-app",
+    "repo": "dockersamples/example-voting-app",
+    "sha": "63e9150ca17af4ed05880d4245e486481f73fcb4",
+    "framework": "python",
+    "image_cmd": [
+      "gunicorn",
+      "--bind",
+      "0.0.0.0:8000",
+      "app:app"
+    ],
+    "archive_bytes": 137756672,
+    "build_export_seconds": 23.187615535,
+    "worker_seconds": 23.346568089997163,
+    "rx_bytes": 45663128,
+    "tx_bytes": 192636,
+    "measurement": "flask-iteration-1",
+    "local": 200,
+    "cross": 200,
+    "local_ms": 24.635,
+    "cross_ms": 6.215
+  },
+  {
+    "name": "mccutchen-go-httpbin",
+    "repo": "mccutchen/go-httpbin",
+    "sha": "8b1bc1433750404fefd2a419cda3720d3088701b",
+    "framework": "go",
+    "image_cmd": [
+      "/app/app"
+    ],
+    "archive_bytes": 20811776,
+    "build_export_seconds": 99.420059427,
+    "worker_seconds": 99.7090004250058,
+    "rx_bytes": 75398073,
+    "tx_bytes": 124603,
+    "measurement": "targets-iteration-1",
+    "local": 200,
+    "cross": 200,
+    "local_ms": 8.279,
+    "cross_ms": 4.234
+  },
+  {
+    "name": "gabrielecirulli-2048",
+    "repo": "gabrielecirulli/2048",
+    "sha": "478b6ec346e3787f589e4af751378d06ded4cbbc",
+    "framework": "html",
+    "image_cmd": [
+      "/docker-entrypoint.sh",
+      "nginx",
+      "-g",
+      "daemon off;"
+    ],
+    "archive_bytes": 62200832,
+    "build_export_seconds": 11.4144669,
+    "worker_seconds": 11.618783954007085,
+    "rx_bytes": 25815271,
+    "tx_bytes": 110823,
+    "measurement": "static-runtime-2",
+    "local": 200,
+    "cross": 200,
+    "local_ms": 1.577,
+    "cross_ms": 3.7680000000000002
+  },
+  {
+    "name": "hextris-hextris",
+    "repo": "Hextris/hextris",
+    "sha": "3f4847dc8fd7dab3d1c87e6324b9159d92fbd396",
+    "framework": "html",
+    "image_cmd": [
+      "/docker-entrypoint.sh",
+      "nginx",
+      "-g",
+      "daemon off;"
+    ],
+    "archive_bytes": 63135232,
+    "build_export_seconds": 15.590418157,
+    "worker_seconds": 15.787413185986225,
+    "rx_bytes": 25814240,
+    "tx_bytes": 112605,
+    "measurement": "static-runtime-2",
+    "local": 200,
+    "cross": 200,
+    "local_ms": 0.805,
+    "cross_ms": 2.542
+  },
+  {
+    "name": "jakesgordon-javascript-tetris",
+    "repo": "jakesgordon/javascript-tetris",
+    "sha": "e5c0c42f7dac0f3514a55eff656c6e22e95d68ed",
+    "framework": "html",
+    "image_cmd": [
+      "/docker-entrypoint.sh",
+      "nginx",
+      "-g",
+      "daemon off;"
+    ],
+    "archive_bytes": 61661696,
+    "build_export_seconds": 8.779565078,
+    "worker_seconds": 8.951920996012632,
+    "rx_bytes": 25820947,
+    "tx_bytes": 109539,
+    "measurement": "static-runtime-2",
+    "local": 200,
+    "cross": 200,
+    "local_ms": 0.694,
+    "cross_ms": 2.8489999999999998
+  },
+  {
+    "name": "node-prisma-realworld",
+    "repo": "gothinkster/node-express-realworld-example-app",
+    "sha": "30b68e1e881462b2f4164ea09ab4c4f5699c7b0b",
+    "framework": "node",
+    "image_cmd": [
+      "docker-entrypoint.sh",
+      "node",
+      "dist/api/main.js"
+    ],
+    "archive_bytes": 247761920,
+    "build_export_seconds": 156.997626843,
+    "worker_seconds": 157.18097974301782,
+    "rx_bytes": 193481411,
+    "tx_bytes": 1289119,
+    "measurement": "prisma-iteration-2",
+    "local": 200,
+    "cross": 200,
+    "local_ms": 368.769,
+    "cross_ms": 25.337
+  }
+]
