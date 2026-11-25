@@ -17,7 +17,7 @@ func nodeRecipe(b *Builder) bool {
 	case nodeBuilder.Template, nextjsBuilder.Template, nuxtBuilder.Template, remixBuilder.Template, sveltekitBuilder.Template, tanstackStartBuilder.Template:
 		return true
 	}
-	return strings.HasPrefix(b.Template, "static/")
+	return b != htmlBuilder && strings.HasPrefix(b.Template, "static/")
 }
 
 func lockedManager(dir string) (string, error) {

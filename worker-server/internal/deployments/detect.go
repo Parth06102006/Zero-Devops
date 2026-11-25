@@ -587,6 +587,9 @@ func detectFramework(appDir string) (*Builder, error) {
 		return &Builder{Name: builderDocker, Template: templateDockerfile}, nil
 	}
 
+	if manifestlessHTML(appDir, rootFiles) {
+		return htmlBuilder, nil
+	}
 	return nil, errors.New("no framework detected")
 }
 

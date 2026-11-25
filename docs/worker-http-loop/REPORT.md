@@ -23,3 +23,15 @@ The other Python failures are not covered by this rule. Both Django references s
 `mccutchen/go-httpbin` previously failed `go build .` with “no Go files in /app” in `dynamic/Dockerfile.go.tmpl`. The root still takes priority if it is a Linux main package; in its absence the worker accepts a single `cmd/<name>` main package in the same module. Several commands require explicit `go_package`; this does **not** resolve Podinfo's selection between its service and CLI. Explicit choices still win. No source code was moved.
 
 The pinned go-httpbin image now returns 200 and the expected `headers` marker on `/get` locally and across containers. Build/export 99.42 s, archive 19.85 MiB, RX/TX 75,398,073 / 124,603 bytes; local/cross request times 8.28 / 4.23 ms. Evidence: private cache `targets-iteration-1/mccutchen-go-httpbin/`.
+
+## Task 2: standalone HTML site, no build manifest
+
+Three otherwise unrecognized sites contained a committed root `index.html`. Their unchanged assets are now packaged under `static/Dockerfile.html.tmpl`. It copies named web assets from the selected directory only; it does not publish dotfiles, repository metadata, arbitrary backend directories or a whole repository via `COPY .`. Existing framework manifests and Dockerfile fallback take priority. An unexpected file type, directory or symlink refuses automatic publication. This is static delivery, not JavaScript compilation or a browser interaction test.
+
+| App | Build/export s | Archive MiB | Local / separate latency ms | RX / TX bytes | Additional asset matched to pinned source |
+|---|---:|---:|---:|---:|---|
+| gabrielecirulli/2048 | 11.41 | 59.32 | 1.58 / 3.77 | 25,815,271 / 110,823 | `/js/game_manager.js` |
+| Hextris/hextris | 15.59 | 60.21 | 0.81 / 2.54 | 25,814,240 / 112,605 | `/vendor/keypress.min.js` |
+| jakesgordon/javascript-tetris | 8.78 | 58.81 | 0.69 / 2.85 | 25,820,947 / 109,539 | `/stats.js` |
+
+All three originally failed discovery. All three **actual Docker runtimes** now return 200 plus the frozen marker both locally and cross-container using the worker-built image's default command; `/.git/config` returns 404. The original Buildah-chroot launch still fails opening NGINX's logging file descriptor. That harness failure is preserved, not reported as a chroot pass. The Docker control checked the exported root filesystem layers and default command and shared only the isolated, egress-restricted case network namespace. Evidence: private cache `static-runtime-2/<case>/{result.json,docker-runtime.json}`. Static HTTP does not verify gameplay.

@@ -390,7 +390,12 @@ func writeAppDockerfile(repoPath, owner string, builder *Builder, pm string) err
 		}
 	}
 
-	content, err := renderRecipe(repoPath, owner, builder, pm, string(data))
+	var content string
+	if builder == htmlBuilder {
+		content, err = renderHTMLSite(repoPath, string(data))
+	} else {
+		content, err = renderRecipe(repoPath, owner, builder, pm, string(data))
+	}
 	if err != nil {
 		return err
 	}
