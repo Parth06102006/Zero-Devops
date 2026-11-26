@@ -13,7 +13,7 @@ import (
 )
 
 var htmlBuilder = &Builder{Name: "html", Template: "static/Dockerfile.html.tmpl"}
-var publicFilename = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_. -]*$`)
+var publicFilename = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_. ()-]*$`)
 
 const maxPublicAssets = 4096
 const staticReadme = "README"
@@ -47,7 +47,11 @@ func staticAsset(app, path string, e fs.DirEntry) (bool, error) {
 	if !e.Type().IsRegular() {
 		return false, fmt.Errorf("non-regular static asset %q", name)
 	}
-	ext := strings.ToLower(filepath.Ext(name))
+	lower := strings.ToLower(name)
+	if strings.HasSuffix(lower, ".js.map") || strings.HasSuffix(lower, ".css.map") || strings.HasSuffix(lower, ".mjs.map") {
+		return false, nil
+	}
+	ext := filepath.Ext(lower)
 	switch ext {
 	case ".html", ".css", ".js", ".mjs", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".svg", ".ico",
 		".woff", ".woff2", ".ttf", ".otf", ".eot", ".webmanifest", ".wav", ".mp3", ".ogg", ".m4a":
@@ -64,7 +68,11 @@ func staticAsset(app, path string, e fs.DirEntry) (bool, error) {
 		}
 	}
 	switch name {
-	case "LICENSE", "LICENSE.txt", "CNAME", "Rakefile", staticReadme:
+	case "CNAME", "Rakefile":
+		return false, nil
+	}
+	switch strings.ToUpper(name) {
+	case "LICENSE", "LICENSE.TXT", staticReadme, "README.TXT":
 		return false, nil
 	}
 	return false, fmt.Errorf("not a standalone static site: unexpected file %q", name)
