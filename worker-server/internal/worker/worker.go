@@ -12,6 +12,7 @@ import (
 
 	appMiddleware "Zero_Devops/worker_server/internal/middleware"
 
+	amqp "github.com/rabbitmq/amqp091-go"
 	"github.com/spf13/viper"
 	"go.uber.org/zap"
 )
@@ -36,6 +37,27 @@ func NewWorkerUsecase(
 		artifactUploader:   artifactUploader,
 		credentialProvider: credentialProvider,
 	}
+}
+
+func decodeBuildDelivery(msg amqp.Delivery) (contract.BuildRequestV1, contract.BuildRequestV2, error) {
+	var version struct {
+		Version int `json:"version"`
+	}
+	if err := json.Unmarshal(msg.Body, &version); err != nil {
+		return contract.BuildRequestV1{}, contract.BuildRequestV2{}, err
+	}
+	if version.Version == contract.VersionV2 {
+		request, err := contract.DecodeV2(msg.Body)
+		if err == nil {
+			err = contract.ValidateMetadataV2(request, msg.ContentType, msg.MessageId, msg.CorrelationId, msg.Headers)
+		}
+		return request.BuildRequestV1, request, err
+	}
+	request, err := contract.DecodeV1(msg.Body)
+	if err == nil {
+		err = contract.ValidateMetadata(request, msg.ContentType, msg.MessageId, msg.CorrelationId, msg.Headers)
+	}
+	return request, contract.BuildRequestV2{}, err
 }
 
 // StartWorker starts consuming deploy jobs from RabbitMQ and processing them.
@@ -66,29 +88,11 @@ func (w *workerUsecase) StartWorker(baseLogger *zap.Logger) error {
 	baseLogger.Info("Worker consumer registered. Listening for 'deploy.jobs' messages on RabbitMQ...")
 
 	for msg := range msgs {
-		var version struct {
-			Version int `json:"version"`
-		}
-		_ = json.Unmarshal(msg.Body, &version)
-		var request contract.BuildRequestV1
-		var requestV2 contract.BuildRequestV2
-		var err error
-		if version.Version == contract.VersionV2 {
-			requestV2, err = contract.DecodeV2(msg.Body)
-			request = requestV2.BuildRequestV1
-			if err == nil {
-				err = contract.ValidateMetadataV2(requestV2, msg.ContentType, msg.MessageId, msg.CorrelationId, msg.Headers)
-			}
-		} else {
-			request, err = contract.DecodeV1(msg.Body)
-			if err == nil {
-				err = contract.ValidateMetadata(request, msg.ContentType, msg.MessageId, msg.CorrelationId, msg.Headers)
-			}
-		}
+		request, requestV2, err := decodeBuildDelivery(msg)
 		if err != nil {
 			// requeue=false invokes the established deploy.jobs DLQ policy. Never
 			// interpret malformed/legacy requests as the former job shape.
-			baseLogger.Error("rejecting invalid deploy.jobs V1 message", zap.Error(err))
+			baseLogger.Error("rejecting invalid deploy.jobs message", zap.Error(err))
 			if nackErr := msg.Nack(false, false); nackErr != nil {
 				baseLogger.Error("failed to nack message", zap.Error(nackErr))
 			}
@@ -142,10 +146,9 @@ func (w *workerUsecase) StartWorker(baseLogger *zap.Logger) error {
 					logger.Error("failed to nack message", zap.Error(nackErr))
 				}
 			} else {
-				// Preserve the accepted V1 body and envelope identity on retries. A
-				// legacy DeployJob cannot pass the fail-closed consumer validation.
+				// Keep the accepted wire version and build selection on retries.
 				var publishErr error
-				if version.Version == contract.VersionV2 {
+				if request.Version == contract.VersionV2 {
 					requestV2.RetryCount = request.RetryCount
 					publishErr = w.queueClient.PublishBuildRequestV2(requestV2)
 				} else {

@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"regexp"
 
 	amqp "github.com/rabbitmq/amqp091-go"
@@ -30,6 +31,7 @@ const HeaderVersion = "x-contract-version"
 
 // ContentTypeJSON is the AMQP Content-Type for deploy.jobs message bodies.
 const ContentTypeJSON = "application/json"
+const contentEncodingUTF8 = "utf-8"
 
 // Trigger values for a build request.
 const (
@@ -137,6 +139,9 @@ func DecodeV2(body []byte) (BuildRequestV2, error) {
 	if err := decoder.Decode(&req); err != nil {
 		return BuildRequestV2{}, fmt.Errorf("decode deploy.jobs V2 body: %w", err)
 	}
+	if !errors.Is(decoder.Decode(new(json.RawMessage)), io.EOF) {
+		return BuildRequestV2{}, errors.New("unexpected data after deploy.jobs V2 body")
+	}
 	if err := req.Validate(); err != nil {
 		return BuildRequestV2{}, err
 	}
@@ -210,7 +215,7 @@ func PublishingV2(req BuildRequestV2) (amqp.Publishing, error) {
 		return amqp.Publishing{}, fmt.Errorf("marshal deploy.jobs V2 request: %w", err)
 	}
 	return amqp.Publishing{
-		ContentType: ContentTypeJSON, ContentEncoding: "utf-8", DeliveryMode: amqp.Persistent,
+		ContentType: ContentTypeJSON, ContentEncoding: contentEncodingUTF8, DeliveryMode: amqp.Persistent,
 		MessageId: req.EventID, CorrelationId: req.CorrelationID,
 		Headers: amqp.Table{HeaderVersion: int32(VersionV2)}, Body: body,
 	}, nil
@@ -227,7 +232,7 @@ func Publishing(req BuildRequestV1) (amqp.Publishing, error) {
 	}
 	return amqp.Publishing{
 		ContentType:     ContentTypeJSON,
-		ContentEncoding: "utf-8",
+		ContentEncoding: contentEncodingUTF8,
 		DeliveryMode:    amqp.Persistent,
 		MessageId:       req.EventID,
 		CorrelationId:   req.CorrelationID,

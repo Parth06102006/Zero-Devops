@@ -85,6 +85,9 @@ func TestV2DockerfileOptInRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if _, err := DecodeV2(append(append([]byte(nil), publishing.Body...), []byte(` {}`)...)); err == nil {
+		t.Fatal("V2 accepted trailing JSON")
+	}
 	got, err := DecodeV2(publishing.Body)
 	if err != nil {
 		t.Fatal(err)

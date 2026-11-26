@@ -616,8 +616,6 @@ func prepareApp(repoDir, appDir string, job domain.DeployJob, logger *zap.Logger
 	return builder, pm, owner, err
 }
 
-// buildAndSaveImage builds the image and saves it to a tar, returning the captured
-// build output alongside any error so the caller can classify the failure.
 // validateSelectedDockerfile accepts only a tracked regular Dockerfile at the selected app root.
 func validateSelectedDockerfile(repoDir, appDir string) error {
 	rel, err := filepath.Rel(repoDir, appDir)
@@ -631,7 +629,11 @@ func validateSelectedDockerfile(repoDir, appDir string) error {
 	if !safeBuildPath.MatchString(name) || filepath.Clean(name) != name || strings.HasPrefix(name, "-") {
 		return errors.New("selected Dockerfile path is invalid")
 	}
-	cmd := exec.Command("git", "-C", repoDir, "ls-files", "--error-unmatch", "--", name) //nolint:gosec // fixed git subcommand, validated checkout-relative path
+	const gitIndexTimeout = 5 * time.Second
+	ctx, cancel := context.WithTimeout(context.Background(), gitIndexTimeout)
+	defer cancel()
+	//nolint:gosec // Fixed git subcommand and validated checkout-relative path.
+	cmd := exec.CommandContext(ctx, "git", "-C", repoDir, "ls-files", "--error-unmatch", "--", name)
 	tracked, err := cmd.Output()
 	if err != nil || strings.TrimSpace(string(tracked)) != name {
 		return errors.New("selected app has no tracked Dockerfile")
@@ -646,6 +648,7 @@ func validateSelectedDockerfile(repoDir, appDir string) error {
 	return nil
 }
 
+// buildAndSaveImage returns captured build output so callers can classify failures.
 func buildAndSaveImage(
 	ctx context.Context, job domain.DeployJob, appDir, contextDir, imageTag string, node bool, logger *zap.Logger,
 ) (tarPath, buildOutput string, err error) {
@@ -783,7 +786,7 @@ func ProcessDeployment(
 
 	tarPath, buildOutput, err := buildAndSaveImage(buildCtx, job, appDir, contextDir, imageTag, nodeRecipe(builder), logger)
 	if err != nil {
-		if !strings.Contains(buildOutput, ssrMismatchSentinel) {
+		if job.Dockerfile || !strings.Contains(buildOutput, ssrMismatchSentinel) {
 			return markFailed(ctx, repo, job, "build failed: "+err.Error())
 		}
 
