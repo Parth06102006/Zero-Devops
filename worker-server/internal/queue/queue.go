@@ -153,6 +153,15 @@ func (r *queueUsecase) PublishBuildRequest(request contract.BuildRequestV1) erro
 	return r.queueClient.Channel.Publish("", "deploy.jobs", false, false, publishing)
 }
 
+// PublishBuildRequestV2 preserves the opt-in snapshot across worker retries.
+func (r *queueUsecase) PublishBuildRequestV2(request contract.BuildRequestV2) error {
+	publishing, err := contract.PublishingV2(request)
+	if err != nil {
+		return err
+	}
+	return r.queueClient.Channel.Publish("", "deploy.jobs", false, false, publishing)
+}
+
 // PublishStatusUpdate publishes a deployment status message to the queue.
 func (r *queueUsecase) PublishStatusUpdate(status domain.DeployStatusMessage) error {
 	body, err := json.Marshal(status)

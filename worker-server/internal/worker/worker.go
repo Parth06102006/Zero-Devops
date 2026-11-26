@@ -3,6 +3,7 @@ package worker
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 
 	"Zero_Devops/worker_server/internal/deployments"
@@ -65,9 +66,24 @@ func (w *workerUsecase) StartWorker(baseLogger *zap.Logger) error {
 	baseLogger.Info("Worker consumer registered. Listening for 'deploy.jobs' messages on RabbitMQ...")
 
 	for msg := range msgs {
-		request, err := contract.DecodeV1(msg.Body)
-		if err == nil {
-			err = contract.ValidateMetadata(request, msg.ContentType, msg.MessageId, msg.CorrelationId, msg.Headers)
+		var version struct {
+			Version int `json:"version"`
+		}
+		_ = json.Unmarshal(msg.Body, &version)
+		var request contract.BuildRequestV1
+		var requestV2 contract.BuildRequestV2
+		var err error
+		if version.Version == contract.VersionV2 {
+			requestV2, err = contract.DecodeV2(msg.Body)
+			request = requestV2.BuildRequestV1
+			if err == nil {
+				err = contract.ValidateMetadataV2(requestV2, msg.ContentType, msg.MessageId, msg.CorrelationId, msg.Headers)
+			}
+		} else {
+			request, err = contract.DecodeV1(msg.Body)
+			if err == nil {
+				err = contract.ValidateMetadata(request, msg.ContentType, msg.MessageId, msg.CorrelationId, msg.Headers)
+			}
 		}
 		if err != nil {
 			// requeue=false invokes the established deploy.jobs DLQ policy. Never
@@ -85,6 +101,7 @@ func (w *workerUsecase) StartWorker(baseLogger *zap.Logger) error {
 			RetryCount:   request.RetryCount,
 			RequestID:    request.CorrelationID,
 			WorkingDir:   request.Configuration.WorkingDir,
+			Dockerfile:   requestV2.Dockerfile != nil && *requestV2.Dockerfile,
 		}
 
 		logger := baseLogger.With(zap.String("request_id", job.RequestID))
@@ -127,7 +144,14 @@ func (w *workerUsecase) StartWorker(baseLogger *zap.Logger) error {
 			} else {
 				// Preserve the accepted V1 body and envelope identity on retries. A
 				// legacy DeployJob cannot pass the fail-closed consumer validation.
-				if err := w.queueClient.PublishBuildRequest(request); err != nil {
+				var publishErr error
+				if version.Version == contract.VersionV2 {
+					requestV2.RetryCount = request.RetryCount
+					publishErr = w.queueClient.PublishBuildRequestV2(requestV2)
+				} else {
+					publishErr = w.queueClient.PublishBuildRequest(request)
+				}
+				if publishErr != nil {
 					if nackErr := msg.Nack(false, true); nackErr != nil {
 						logger.Error("failed to nack message", zap.Error(nackErr))
 					}

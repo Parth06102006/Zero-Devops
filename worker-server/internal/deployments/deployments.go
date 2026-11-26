@@ -575,6 +575,12 @@ func prepareAndMarkBuilding(
 }
 
 func prepareApp(repoDir, appDir string, job domain.DeployJob, logger *zap.Logger) (*Builder, string, string, error) {
+	if job.Dockerfile {
+		if err := validateSelectedDockerfile(repoDir, appDir); err != nil {
+			return nil, "", "", err
+		}
+		return &Builder{Name: builderDocker, Template: templateDockerfile}, "", appDir, nil
+	}
 	logger.Info("detecting framework", zap.String("deployment_id", job.DeploymentID))
 	builder, err := detectFramework(appDir)
 	if err != nil {
@@ -612,6 +618,34 @@ func prepareApp(repoDir, appDir string, job domain.DeployJob, logger *zap.Logger
 
 // buildAndSaveImage builds the image and saves it to a tar, returning the captured
 // build output alongside any error so the caller can classify the failure.
+// validateSelectedDockerfile accepts only a tracked regular Dockerfile at the selected app root.
+func validateSelectedDockerfile(repoDir, appDir string) error {
+	rel, err := filepath.Rel(repoDir, appDir)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return errors.New("selected Dockerfile app escapes checkout")
+	}
+	name := templateDockerfile
+	if rel != "." {
+		name = filepath.Join(rel, templateDockerfile)
+	}
+	if !safeBuildPath.MatchString(name) || filepath.Clean(name) != name || strings.HasPrefix(name, "-") {
+		return errors.New("selected Dockerfile path is invalid")
+	}
+	cmd := exec.Command("git", "-C", repoDir, "ls-files", "--error-unmatch", "--", name) //nolint:gosec // fixed git subcommand, validated checkout-relative path
+	tracked, err := cmd.Output()
+	if err != nil || strings.TrimSpace(string(tracked)) != name {
+		return errors.New("selected app has no tracked Dockerfile")
+	}
+	info, err := os.Lstat(filepath.Join(repoDir, name))
+	if err != nil {
+		return fmt.Errorf("selected app Dockerfile unavailable: %w", err)
+	}
+	if !info.Mode().IsRegular() {
+		return errors.New("selected Dockerfile must be a regular file")
+	}
+	return nil
+}
+
 func buildAndSaveImage(
 	ctx context.Context, job domain.DeployJob, appDir, contextDir, imageTag string, node bool, logger *zap.Logger,
 ) (tarPath, buildOutput string, err error) {
@@ -741,7 +775,7 @@ func ProcessDeployment(
 	if err != nil {
 		return markFailed(ctx, repo, job, "clone/prepare failed: "+err.Error())
 	}
-	isStatic := builder.DefaultOutputDir != ""
+	isStatic := builder.DefaultOutputDir != "" || job.Dockerfile
 
 	const dockerBuildTimeout = 15 * time.Minute
 	buildCtx, cancel := context.WithTimeout(context.Background(), dockerBuildTimeout)
