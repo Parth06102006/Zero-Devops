@@ -16,4 +16,10 @@ Set `dockerfile: true` inside `build_configuration` via the existing authenticat
 
 ## Rollout gate
 
-Roll out V1/V2-capable workers before the V2-capable server. Do not expose the option against V1-only workers. No client change is included. Unit coverage verifies wire selection, envelope identity, invalid/trailing V2 JSON rejection, and exact Dockerfile versus default recipe selection. A real Buildah/export/fake-R2 run and compatibility measurements against the new repository cohort remain required before feature acceptance.
+Roll out V1/V2-capable workers before the V2-capable server. Do not expose the option against V1-only workers. No client change is included. Tests verify wire selection, JSON Schema conformance for both triggers, envelope identity, invalid/trailing V2 JSON rejection, and exact Dockerfile versus default recipe selection.
+
+## Isolated archive smoke test
+
+On `ed8102e`, a queue-free test adapter used the worker's app preparation, rootless Buildah build/export and S3-compatible uploader with a synthetic tracked, nested `FROM scratch` Dockerfile. A loopback fake R2 endpoint received `PUT /fixture/images/optin-smoke.tar`; the body matched the exported Docker archive byte for byte (9,728 bytes, SHA-256 `65aaf2c27fcad9107ad5986dd2604a3997af912fee61b03c4e1a4b56fb79539b`). The container ran on a private internal network with no host ports, host directory mounts, credentials or worker daemon. The raw log and test adapter are in the private cache `dockerfile-optin-ed8102e/`.
+
+This verifies build/export/storage, not a real deployment or an API-to-database-to-broker integration run. Representative default-path comparisons and the new 50-repository campaign are separate measurements.
