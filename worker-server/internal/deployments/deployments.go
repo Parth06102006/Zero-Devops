@@ -427,28 +427,33 @@ func nodeBuildSteps(repoPath, owner string, builder *Builder, pm, content string
 		if err != nil {
 			return "", err
 		}
-		if builder == viteBuilder {
-			out := readConfigOutDir(repoPath, builder)
-			if out != "" && sanitizeOutputDir(out) == "" && strings.Contains(content, "RUN npm run build\n") {
-				pkg, err := readPackageJSON(repoPath)
-				if err != nil {
-					return "", err
-				}
-				script := strings.TrimSpace(pkg.Scripts["build"])
-				if script != "vite build" && !strings.HasSuffix(script, "&& vite build") {
-					return "", errors.New("external Vite outDir needs an explicit app-local build output")
-				}
-				// Only forward CLI options to a known Vite build, never publish a sibling source tree.
-				separator := " "
-				if pm == pkgManagerNPM {
-					separator = " -- "
-				}
-				content = strings.Replace(content, "RUN npm run build\n", "RUN npm run build"+separator+"--outDir "+outputDirPlaceholder+"\n", 1)
-			}
-		}
 	}
-
+	if builder == viteBuilder {
+		return constrainViteOutput(repoPath, pm, content)
+	}
 	return content, nil
+}
+
+func constrainViteOutput(repoPath, pm, content string) (string, error) {
+	const viteBuildStep = "RUN npm run build\n"
+	out := readConfigOutDir(repoPath, viteBuilder)
+	if out == "" || sanitizeOutputDir(out) != "" || !strings.Contains(content, viteBuildStep) {
+		return content, nil
+	}
+	pkg, err := readPackageJSON(repoPath)
+	if err != nil {
+		return "", err
+	}
+	script := strings.TrimSpace(pkg.Scripts["build"])
+	if script != "vite build" && !strings.HasSuffix(script, "&& vite build") {
+		return "", errors.New("external Vite outDir needs an explicit app-local build output")
+	}
+	// Only forward CLI options to a known Vite build, never publish a sibling source tree.
+	separator := " "
+	if pm == pkgManagerNPM {
+		separator = " -- "
+	}
+	return strings.Replace(content, viteBuildStep, "RUN npm run build"+separator+"--outDir "+outputDirPlaceholder+"\n", 1), nil
 }
 
 func renderRecipe(repoPath, owner string, builder *Builder, pm, content string) (string, error) {

@@ -13,7 +13,7 @@ import (
 
 func TestManifestlessStaticSiteCopiesOnlyPublicAssets(t *testing.T) {
 	app := t.TempDir()
-	for _, f := range []string{"index.html", "js/site.js", "style/site.css", ".env.local-test", ".git/config", ".github/workflows/build.yml", "README.md", staticReadme, "photos/Clear.jpg", "meta/.private.png"} {
+	for _, f := range []string{"index.html", "js/site.js", "style/site.css", ".env.local-test", ".git/config", ".github/workflows/build.yml", "README.md", staticReadme, "photos/Clear.jpg", "meta/.private.png", "audio/effect.wav", "sounds/music.ogg", "robots.txt", "sitemap.xml", netlifyConfig, "images/design.psd", "help/diagram.gif"} {
 		writeFile(t, app, f, "fixture")
 	}
 	b, _, ctx, err := prepareApp(app, app, domain.DeployJob{}, zap.NewNop())
@@ -28,12 +28,12 @@ func TestManifestlessStaticSiteCopiesOnlyPublicAssets(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := string(data)
-	for _, need := range []string{`"index.html"`, `"js/site.js"`, `"style/site.css"`, `"photos/Clear.jpg"`} {
+	for _, need := range []string{`"index.html"`, `"js/site.js"`, `"style/site.css"`, `"photos/Clear.jpg"`, `"audio/effect.wav"`, `"sounds/music.ogg"`, `"robots.txt"`, `"sitemap.xml"`, `"help/diagram.gif"`} {
 		if !strings.Contains(text, need) {
 			t.Fatalf("public asset not packaged: %s", need)
 		}
 	}
-	for _, bad := range []string{"COPY .", `"."`, ".env.local-test", ".git", staticReadme, ".private.png"} {
+	for _, bad := range []string{"COPY .", `"."`, ".env.local-test", ".git", staticReadme, ".private.png", netlifyConfig, "design.psd"} {
 		if strings.Contains(text, bad) {
 			t.Fatalf("published private or unrelated file: %s", bad)
 		}
@@ -41,7 +41,7 @@ func TestManifestlessStaticSiteCopiesOnlyPublicAssets(t *testing.T) {
 }
 
 func TestHTMLDoesNotPublishMixedOrAmbiguousProject(t *testing.T) {
-	for _, path := range []string{"WEB-INF/web.xml", "backend/service.js", "package.json", "js/private.pem", "photos/server.php", "*.js"} {
+	for _, path := range []string{"WEB-INF/web.xml", "backend/service.js", "package.json", "js/private.pem", "photos/server.php", "audio/server.php", "sounds/private.pem", "private/robots.txt", "js/sitemap.xml", "*.js"} {
 		t.Run(path, func(t *testing.T) {
 			app := t.TempDir()
 			writeFile(t, app, "index.html", "hello")

@@ -17,8 +17,9 @@ var publicFilename = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_. -]*$`)
 
 const maxPublicAssets = 4096
 const staticReadme = "README"
+const netlifyConfig = "netlify.toml"
 
-var publicDirs = strings.Fields("assets css fonts images img js media meta photos scripts style styles vendor")
+var publicDirs = strings.Fields("assets audio css fonts help images img js media meta photos scripts sounds style styles vendor")
 
 func manifestlessHTML(app string, root map[string]bool) bool {
 	return root["index.html"] && !root["package.json"] && hasConfigFile(app, "index.html")
@@ -49,10 +50,18 @@ func staticAsset(app, path string, e fs.DirEntry) (bool, error) {
 	ext := strings.ToLower(filepath.Ext(name))
 	switch ext {
 	case ".html", ".css", ".js", ".mjs", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".svg", ".ico",
-		".woff", ".woff2", ".ttf", ".otf", ".eot", ".webmanifest":
+		".woff", ".woff2", ".ttf", ".otf", ".eot", ".webmanifest", ".wav", ".mp3", ".ogg", ".m4a":
 		return true, nil
-	case ".md", ".scss", ".sass":
+	case ".md", ".scss", ".sass", ".psd":
 		return false, nil
+	}
+	if filepath.Dir(path) == app {
+		switch name {
+		case "robots.txt", "sitemap.xml":
+			return true, nil
+		case netlifyConfig:
+			return false, nil
+		}
 	}
 	switch name {
 	case "LICENSE", "LICENSE.txt", "CNAME", "Rakefile", staticReadme:
