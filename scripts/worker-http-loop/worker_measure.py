@@ -71,11 +71,14 @@ def configure_builder(binary, ns, src, row):
         if table.encode() in lab.run(*ctl, "list", "tables").splitlines()
         else ""
     )
-    rules = f"{reset}{table} {{ chain output {{ type filter hook output priority filter; policy drop; ip daddr 127.0.0.11 accept; ip daddr {target} meta l4proto tcp accept; }}; }}\n"
+    rules = f"{reset}{table} {{ chain output {{ type filter hook output priority filter; policy drop; ct state established,related accept; ip daddr 127.0.0.11 accept; ip daddr {target} meta l4proto tcp accept; }}; }}\n"
     lab.run(*ctl, "-f", "-", input=rules.encode())
     assert b"policy drop" in lab.run(
         *ctl, "list", "chain", "inet", "zdloop_probe", "output"
     )
+    # Docker's embedded resolver replies inside this namespace; abort rather than count a DNS failure.
+    resolved = lab.docker("exec", lab.P, "timeout", "3", "getent", "ahostsv4", lab.W)
+    assert {line.split()[0] for line in resolved.splitlines()} == {str(target).encode()}
     pid = inspect["State"]["Pid"]
     assert lab.run("sudo", "-n", "readlink", f"/proc/{pid}/ns/net") != lab.run(
         "readlink", "/proc/self/ns/net"
