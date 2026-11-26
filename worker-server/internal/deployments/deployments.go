@@ -471,24 +471,9 @@ func renderRecipe(repoPath, owner string, builder *Builder, pm, content string) 
 		return "", err
 	}
 	if nodeRecipe(builder) {
-		lock, err := lockedManager(owner)
+		content, err = renderNodeManifest(repoPath, owner, pm, content)
 		if err != nil {
 			return "", err
-		}
-		manifest := pmManifestCopies[pm]
-		if pm == pkgManagerNPM {
-			manifest = "COPY package*.json ./"
-			if hasConfigFile(owner, "npm-shrinkwrap.json") {
-				manifest = "COPY package.json npm-shrinkwrap.json ./"
-			}
-		}
-		if owner != repoPath {
-			content = strings.Replace(content, manifest, "COPY . .", 1)
-			content = strings.ReplaceAll(content, `CMD ["pnpm", "run", "start"]`, `CMD ["npm", "run", "start"]`)
-		}
-		if lock == "" && pm != pkgManagerNPM {
-			content = strings.ReplaceAll(content, manifest, "COPY package.json ./")
-			content = strings.ReplaceAll(content, " install --frozen-lockfile --ignore-scripts", " install --ignore-scripts")
 		}
 	}
 	if builder.Name == langGo {

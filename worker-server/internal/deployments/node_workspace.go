@@ -20,6 +20,33 @@ func nodeRecipe(b *Builder) bool {
 	return b != htmlBuilder && strings.HasPrefix(b.Template, "static/")
 }
 
+func renderNodeManifest(app, owner, pm, content string) (string, error) {
+	lock, err := lockedManager(owner)
+	if err != nil {
+		return "", err
+	}
+	manifest := pmManifestCopies[pm]
+	if pm == pkgManagerNPM {
+		manifest = "COPY package*.json ./"
+		if hasConfigFile(owner, "npm-shrinkwrap.json") {
+			manifest = "COPY package.json npm-shrinkwrap.json ./"
+		}
+	}
+	if owner != app {
+		content = strings.Replace(content, manifest, "COPY . .", 1)
+		content = strings.ReplaceAll(content, `CMD ["pnpm", "run", "start"]`, `CMD ["npm", "run", "start"]`)
+	}
+	if lock == "" && pm != pkgManagerNPM {
+		content = strings.ReplaceAll(content, manifest, "COPY package.json ./")
+		content = strings.ReplaceAll(content, " install --frozen-lockfile --ignore-scripts", " install --ignore-scripts")
+	}
+	// shortcut: direct archives in locked standalone apps only, extend once workspace archive ownership is modeled.
+	if pm == pkgManagerPNPM && lock == pm && owner == app && !hasConfigFile(owner, "pnpm-workspace.yaml") {
+		return renderPNPMTarballs(app, content)
+	}
+	return content, nil
+}
+
 func lockedManager(dir string) (string, error) {
 	manager := ""
 	for _, entry := range packageManagers {

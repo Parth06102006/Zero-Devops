@@ -250,13 +250,14 @@ var pythonPackageManagers = []struct {
 }
 
 type packageJSON struct {
-	Prisma          json.RawMessage   `json:"prisma"`
-	PackageManager  string            `json:"packageManager"`
-	Workspaces      json.RawMessage   `json:"workspaces"`
-	Engines         map[string]string `json:"engines"`
-	Dependencies    map[string]string `json:"dependencies"`
-	DevDependencies map[string]string `json:"devDependencies"`
-	Scripts         map[string]string `json:"scripts"`
+	Prisma               json.RawMessage   `json:"prisma"`
+	PackageManager       string            `json:"packageManager"`
+	Workspaces           json.RawMessage   `json:"workspaces"`
+	Engines              map[string]string `json:"engines"`
+	Dependencies         map[string]string `json:"dependencies"`
+	DevDependencies      map[string]string `json:"devDependencies"`
+	OptionalDependencies map[string]string `json:"optionalDependencies"`
+	Scripts              map[string]string `json:"scripts"`
 }
 
 // viteSSRRecipes maps a dependency name to a builder with an actual working
