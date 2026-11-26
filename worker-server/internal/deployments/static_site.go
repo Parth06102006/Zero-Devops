@@ -16,8 +16,9 @@ var htmlBuilder = &Builder{Name: "html", Template: "static/Dockerfile.html.tmpl"
 var publicFilename = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_. -]*$`)
 
 const maxPublicAssets = 4096
+const staticReadme = "README"
 
-var publicDirs = strings.Fields("assets css fonts images img js media meta scripts style styles vendor")
+var publicDirs = strings.Fields("assets css fonts images img js media meta photos scripts style styles vendor")
 
 func manifestlessHTML(app string, root map[string]bool) bool {
 	return root["index.html"] && !root["package.json"] && hasConfigFile(app, "index.html")
@@ -54,7 +55,7 @@ func staticAsset(app, path string, e fs.DirEntry) (bool, error) {
 		return false, nil
 	}
 	switch name {
-	case "LICENSE", "LICENSE.txt", "CNAME", "Rakefile":
+	case "LICENSE", "LICENSE.txt", "CNAME", "Rakefile", staticReadme:
 		return false, nil
 	}
 	return false, fmt.Errorf("not a standalone static site: unexpected file %q", name)
