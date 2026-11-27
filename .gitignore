@@ -11,3 +11,5 @@ docs/superpowers/
 docs/worker-build-*/
 !docs/FINAL_REPORT.md
 docs/worker-build-*-2026-*.md
+.superpowers/sdd/
+.ruff_cache/
