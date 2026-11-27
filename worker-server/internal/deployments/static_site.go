@@ -17,6 +17,7 @@ var publicFilename = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_. ()-]*$`)
 
 const maxPublicAssets = 4096
 const staticReadme = "README"
+const staticLicence = "LICENCE" //nolint:misspell // British spelling used in license filenames.
 const netlifyConfig = "netlify.toml"
 
 var publicDirs = strings.Fields("assets audio css fonts help images img js media meta photos scripts sounds style styles vendor")
@@ -35,6 +36,11 @@ func staticAsset(app, path string, e fs.DirEntry) (bool, error) {
 		}
 		return false, nil
 	}
+	lower := strings.ToLower(name)
+	ext := filepath.Ext(lower)
+	if e.Type().IsRegular() && strings.HasPrefix(name, "_") && (ext == ".scss" || ext == ".sass") {
+		return false, nil
+	}
 	if !publicFilename.MatchString(name) || e.Type()&fs.ModeSymlink != 0 {
 		return false, fmt.Errorf("unsafe static asset name %q", name)
 	}
@@ -47,11 +53,13 @@ func staticAsset(app, path string, e fs.DirEntry) (bool, error) {
 	if !e.Type().IsRegular() {
 		return false, fmt.Errorf("non-regular static asset %q", name)
 	}
-	lower := strings.ToLower(name)
+	return staticFile(filepath.Dir(path) == app, name, lower, ext)
+}
+
+func staticFile(root bool, name, lower, ext string) (bool, error) {
 	if strings.HasSuffix(lower, ".js.map") || strings.HasSuffix(lower, ".css.map") || strings.HasSuffix(lower, ".mjs.map") {
 		return false, nil
 	}
-	ext := filepath.Ext(lower)
 	switch ext {
 	case ".html", ".css", ".js", ".mjs", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".svg", ".ico",
 		".woff", ".woff2", ".ttf", ".otf", ".eot", ".webmanifest", ".wav", ".mp3", ".ogg", ".m4a":
@@ -59,7 +67,7 @@ func staticAsset(app, path string, e fs.DirEntry) (bool, error) {
 	case ".md", ".scss", ".sass", ".psd":
 		return false, nil
 	}
-	if filepath.Dir(path) == app {
+	if root {
 		switch name {
 		case "robots.txt", "sitemap.xml":
 			return true, nil
@@ -72,7 +80,7 @@ func staticAsset(app, path string, e fs.DirEntry) (bool, error) {
 		return false, nil
 	}
 	switch strings.ToUpper(name) {
-	case "LICENSE", "LICENSE.TXT", staticReadme, "README.TXT":
+	case "LICENSE", "LICENSE.TXT", staticLicence, staticLicence + ".TXT", staticReadme, "README.TXT":
 		return false, nil
 	}
 	return false, fmt.Errorf("not a standalone static site: unexpected file %q", name)
