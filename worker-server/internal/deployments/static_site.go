@@ -20,7 +20,7 @@ const staticReadme = "README"
 const staticLicence = "LICENCE" //nolint:misspell // British spelling used in license filenames.
 const netlifyConfig = "netlify.toml"
 
-var publicDirs = strings.Fields("assets audio css fonts help images img js media meta photos scripts sounds style styles vendor")
+var publicDirs = strings.Fields("assets audio css favicon fonts help images img js media meta photos pictures scripts sounds style styles vendor")
 
 func manifestlessHTML(app string, root map[string]bool) bool {
 	return root["index.html"] && !root["package.json"] && hasConfigFile(app, "index.html")
