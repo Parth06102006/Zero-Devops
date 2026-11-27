@@ -123,6 +123,34 @@ func TestStaticTracesInlineCSSAndDirectoryLinks(t *testing.T) {
 	}
 }
 
+func TestStaticUsesWebRootAndToleratesMissingIcons(t *testing.T) {
+	app := t.TempDir()
+	writeFile(t, app, "index.html", `<link href="../favicon.ico" rel="shortcut ICON"><img src="../images/hero.png">`)
+	writeFile(t, app, "images/hero.png", "image")
+	recipe, err := renderHTMLSite(app, "__PUBLIC_FILES__")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(recipe, `"images/hero.png"`) || strings.Contains(recipe, "favicon.ico") {
+		t.Fatalf("unexpected publication: %s", recipe)
+	}
+}
+
+func TestStaticStillRequiresStylesheetsAndRejectsUnsafeIcons(t *testing.T) {
+	for _, markup := range []string{`<link rel="stylesheet" href="missing.css">`, `<link rel="icon" href="../icon.png">`} {
+		root := t.TempDir()
+		app := filepath.Join(root, "site")
+		writeFile(t, app, "index.html", markup)
+		writeFile(t, root, "outside.png", "outside")
+		if err := os.Symlink(filepath.Join(root, "outside.png"), filepath.Join(app, "icon.png")); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := renderHTMLSite(app, "__PUBLIC_FILES__"); err == nil {
+			t.Fatalf("accepted unsafe or missing required reference: %s", markup)
+		}
+	}
+}
+
 func TestUnreferencedSymlinkIsIgnored(t *testing.T) {
 	app := t.TempDir()
 	writeFile(t, app, "index.html", "<p>ok</p>")

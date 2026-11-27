@@ -108,7 +108,7 @@ func renderHTMLSite(app, content string) (string, error) {
 				return "", err
 			}
 			if full == "" {
-				if ref.navigation && (path.Ext(resolved) == "" || directory || directoryFormURL(ref.value)) {
+				if ref.optional || ref.navigation && (path.Ext(resolved) == "" || directory || directoryFormURL(ref.value)) {
 					continue
 				}
 				return "", fmt.Errorf("referenced static file %q does not exist", resolved)
@@ -147,9 +147,11 @@ func renderHTMLSite(app, content string) (string, error) {
 type reference struct {
 	value      string
 	navigation bool
+	optional   bool
 }
 
 const htmlHref = "href"
+const htmlLink = "link"
 const htmlSrc = "src"
 const htmlSrcset = "srcset"
 const cssURLPrefixLength = 4
@@ -160,7 +162,7 @@ func htmlReferences(data []byte) ([]reference, error) {
 	var out []reference
 	inStyle := false
 	attrs := map[string][]string{
-		"a": {htmlHref}, "area": {htmlHref}, "link": {htmlHref}, "script": {htmlSrc},
+		"a": {htmlHref}, "area": {htmlHref}, htmlLink: {htmlHref}, "script": {htmlSrc},
 		"img": {htmlSrc, htmlSrcset}, "source": {htmlSrc, htmlSrcset}, "video": {htmlSrc, "poster"},
 		"audio": {htmlSrc}, "iframe": {htmlSrc}, "object": {"data"}, "embed": {htmlSrc},
 		"form": {"action"}, "input": {htmlSrc, "formaction"}, "track": {htmlSrc},
@@ -186,10 +188,15 @@ func htmlReferences(data []byte) ([]reference, error) {
 			continue
 		}
 		allowed := attrs[tag]
+		var rel, link string
+		var hasRel, hasLink bool
 		for {
 			k, v, more := z.TagAttr()
 			if tag == "base" && string(k) == htmlHref {
 				return nil, errors.New("base href is unsupported for automatic static publishing")
+			}
+			if tag == htmlLink && string(k) == "rel" && !hasRel {
+				rel, hasRel = string(v), true
 			}
 			if string(k) == "style" {
 				out = append(out, cssReferences(string(v))...)
@@ -202,6 +209,10 @@ func htmlReferences(data []byte) ([]reference, error) {
 							out = append(out, reference{value: fields[0]})
 						}
 					}
+				} else if tag == htmlLink {
+					if !hasLink {
+						link, hasLink = string(v), true
+					}
 				} else {
 					out = append(out, reference{value: string(v), navigation: tag == "a" || tag == "area" || tag == "form"})
 				}
@@ -209,6 +220,11 @@ func htmlReferences(data []byte) ([]reference, error) {
 			if !more {
 				break
 			}
+		}
+		if link != "" {
+			rels := strings.Fields(strings.ToLower(rel))
+			optional := slicesContains(rels, "icon") && (len(rels) == 1 || len(rels) == 2 && slicesContains(rels, "shortcut"))
+			out = append(out, reference{value: link, optional: optional})
 		}
 	}
 	return out, nil
@@ -245,22 +261,17 @@ func resolveStaticURL(from, raw string) (string, error) {
 	if decoded == "" {
 		return "", nil
 	}
-	decoded = strings.ReplaceAll(decoded, "\\", "/")
-	trailingSlash := strings.HasSuffix(decoded, "/")
-	var joined string
-	if strings.HasPrefix(decoded, "/") {
-		joined = path.Clean(strings.TrimPrefix(decoded, "/"))
-	} else {
-		joined = path.Clean(path.Join(path.Dir(from), decoded))
+	if strings.Contains(decoded, "\\") || strings.Contains(strings.ToLower(u.EscapedPath()), "%2f") {
+		return "", fmt.Errorf("ambiguous separator in static reference %q", raw)
 	}
-	if joined == "." {
-		return "", nil
+	// Normalize against the browser's URL root, never the filesystem's parent directory.
+	rooted := decoded
+	if !strings.HasPrefix(decoded, "/") {
+		rooted = "/" + path.Dir(from) + "/" + decoded
 	}
-	if trailingSlash {
+	joined := strings.TrimPrefix(path.Clean(rooted), "/")
+	if strings.HasSuffix(decoded, "/") {
 		joined = path.Join(joined, staticIndex)
-	}
-	if joined == ".." || strings.HasPrefix(joined, "../") {
-		return "", fmt.Errorf("static reference escapes app: %q", raw)
 	}
 	return joined, nil
 }
