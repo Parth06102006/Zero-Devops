@@ -62,7 +62,7 @@ func staticFile(root bool, name, lower, ext string) (bool, error) {
 	}
 	switch ext {
 	case ".html", ".css", ".js", ".mjs", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".svg", ".ico",
-		".woff", ".woff2", ".ttf", ".otf", ".eot", ".webmanifest", ".wav", ".mp3", ".ogg", ".m4a":
+		".woff", ".woff2", ".ttf", ".otf", ".eot", ".webmanifest", ".wav", ".mp3", ".ogg", ".m4a", ".cur":
 		return true, nil
 	case ".md", ".scss", ".sass", ".psd":
 		return false, nil

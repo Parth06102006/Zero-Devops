@@ -13,7 +13,7 @@ import (
 
 func TestManifestlessStaticSiteCopiesOnlyPublicAssets(t *testing.T) {
 	app := t.TempDir()
-	for _, f := range []string{"index.html", "js/site.js", "style/site.css", ".env.local-test", ".git/config", ".github/workflows/build.yml", "README.md", staticReadme, "photos/Clear.jpg", "meta/.private.png", "audio/effect.wav", "sounds/music.ogg", "robots.txt", "sitemap.xml", netlifyConfig, "images/design.psd", "help/diagram.gif", "license.txt", "ReadMe.txt", "js/site.js.map", "images/banner (2).png", staticLicence, "styles/_base.scss", "styles/_theme.sass"} {
+	for _, f := range []string{"index.html", "js/site.js", "style/site.css", ".env.local-test", ".git/config", ".github/workflows/build.yml", "README.md", staticReadme, "photos/Clear.jpg", "meta/.private.png", "audio/effect.wav", "sounds/music.ogg", "icon.cur", "robots.txt", "sitemap.xml", netlifyConfig, "images/design.psd", "help/diagram.gif", "license.txt", "ReadMe.txt", "js/site.js.map", "images/banner (2).png", staticLicence, "styles/_base.scss", "styles/_theme.sass"} {
 		writeFile(t, app, f, "fixture")
 	}
 	b, _, ctx, err := prepareApp(app, app, domain.DeployJob{}, zap.NewNop())
@@ -28,7 +28,7 @@ func TestManifestlessStaticSiteCopiesOnlyPublicAssets(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := string(data)
-	for _, need := range []string{`"index.html"`, `"js/site.js"`, `"style/site.css"`, `"photos/Clear.jpg"`, `"audio/effect.wav"`, `"sounds/music.ogg"`, `"robots.txt"`, `"sitemap.xml"`, `"help/diagram.gif"`, `"images/banner (2).png"`} {
+	for _, need := range []string{`"index.html"`, `"js/site.js"`, `"style/site.css"`, `"photos/Clear.jpg"`, `"audio/effect.wav"`, `"sounds/music.ogg"`, `"icon.cur"`, `"robots.txt"`, `"sitemap.xml"`, `"help/diagram.gif"`, `"images/banner (2).png"`} {
 		if !strings.Contains(text, need) {
 			t.Fatalf("public asset not packaged: %s", need)
 		}
@@ -40,8 +40,20 @@ func TestManifestlessStaticSiteCopiesOnlyPublicAssets(t *testing.T) {
 	}
 }
 
+func TestHTMLRejectsSymlinkedAssets(t *testing.T) {
+	app := t.TempDir()
+	writeFile(t, app, "index.html", "hello")
+	writeFile(t, app, "cursor.cur", "not copied through a symlink")
+	if err := os.Symlink(filepath.Join(app, "cursor.cur"), filepath.Join(app, "alias.cur")); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := prepareApp(app, app, domain.DeployJob{}, zap.NewNop()); err == nil {
+		t.Fatal("symlinked asset accepted")
+	}
+}
+
 func TestHTMLDoesNotPublishMixedOrAmbiguousProject(t *testing.T) {
-	for _, path := range []string{"WEB-INF/web.xml", "backend/service.js", "package.json", "js/private.pem", "photos/server.php", "audio/server.php", "sounds/private.pem", "private/robots.txt", "js/sitemap.xml", "_headers", "private.map", "styles/_data.json", "styles/_trick.scss/index.html", "*.js"} {
+	for _, path := range []string{"WEB-INF/web.xml", "backend/service.js", "package.json", "js/private.pem", "photos/server.php", "audio/server.php", "sounds/private.pem", "private/robots.txt", "js/sitemap.xml", "_headers", "private.map", "styles/_data.json", "styles/_trick.scss/index.html", "*.js", "archive.zip", "data.bin"} {
 		t.Run(path, func(t *testing.T) {
 			app := t.TempDir()
 			writeFile(t, app, "index.html", "hello")
