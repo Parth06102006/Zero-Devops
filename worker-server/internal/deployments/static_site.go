@@ -5,112 +5,125 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net/url"
+	"os"
+	"path"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"sort"
 	"strings"
+
+	"golang.org/x/net/html"
 )
 
 var htmlBuilder = &Builder{Name: "html", Template: "static/Dockerfile.html.tmpl"}
 var publicFilename = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_. ()-]*$`)
+var errStaticDirectory = errors.New("referenced static path is a directory")
 
 const maxPublicAssets = 4096
-const staticReadme = "README"
-const staticLicence = "LICENCE" //nolint:misspell // British spelling used in license filenames.
-const netlifyConfig = "netlify.toml"
-
-var publicDirs = strings.Fields("assets audio css favicon fonts help images img js media meta photos pictures scripts sounds style styles vendor")
+const maxStaticBytes = 64 << 20
+const maxStaticDocumentBytes = 2 << 20
+const maxStaticReferences = 32768
+const bowerManifest = "bower.json"
+const staticIndex = "index.html"
+const staticCSS = ".css"
+const staticHTM = ".htm"
+const staticHTML = ".html"
 
 func manifestlessHTML(app string, root map[string]bool) bool {
-	return root["index.html"] && !root["package.json"] && hasConfigFile(app, "index.html")
+	return root[staticIndex] && !root["package.json"] && hasConfigFile(app, staticIndex)
 }
 
-// Never infer a public webroot for mixed source trees. Directories are checked
-// recursively even when their name is conventional; dotfiles are never copied.
-func staticAsset(app, path string, e fs.DirEntry) (bool, error) {
-	name := e.Name()
-	if strings.HasPrefix(name, ".") {
-		if e.IsDir() {
-			return false, filepath.SkipDir
-		}
-		return false, nil
-	}
-	lower := strings.ToLower(name)
-	ext := filepath.Ext(lower)
-	if e.Type().IsRegular() && strings.HasPrefix(name, "_") && (ext == ".scss" || ext == ".sass") {
-		return false, nil
-	}
-	if !publicFilename.MatchString(name) || e.Type()&fs.ModeSymlink != 0 {
-		return false, fmt.Errorf("unsafe static asset name %q", name)
-	}
-	if e.IsDir() {
-		if filepath.Dir(path) == app && !slices.Contains(publicDirs, name) {
-			return false, fmt.Errorf("not a standalone static site: unexpected directory %q", name)
-		}
-		return false, nil
-	}
-	if !e.Type().IsRegular() {
-		return false, fmt.Errorf("non-regular static asset %q", name)
-	}
-	return staticFile(filepath.Dir(path) == app, name, lower, ext)
-}
-
-func staticFile(root bool, name, lower, ext string) (bool, error) {
-	if strings.HasSuffix(lower, ".js.map") || strings.HasSuffix(lower, ".css.map") || strings.HasSuffix(lower, ".mjs.map") {
-		return false, nil
-	}
-	switch ext {
-	case ".html", ".css", ".js", ".mjs", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".svg", ".ico",
-		".woff", ".woff2", ".ttf", ".otf", ".eot", ".webmanifest", ".wav", ".mp3", ".ogg", ".m4a", ".cur":
-		return true, nil
-	case ".md", ".scss", ".sass", ".psd":
-		return false, nil
-	}
-	if root {
-		switch name {
-		case "robots.txt", "sitemap.xml":
-			return true, nil
-		case netlifyConfig:
-			return false, nil
-		}
-	}
-	switch name {
-	case "CNAME", "Rakefile":
-		return false, nil
-	}
-	switch strings.ToUpper(name) {
-	case "LICENSE", "LICENSE.TXT", staticLicence, staticLicence + ".TXT", staticReadme, "README.TXT":
-		return false, nil
-	}
-	return false, fmt.Errorf("not a standalone static site: unexpected file %q", name)
-}
-
+//nolint:gocyclo,funlen // Walk validation, bounded reads, recursive parsing and deterministic rendering stay in one pass.
 func renderHTMLSite(app, content string) (string, error) {
-	groups := map[string][]string{}
-	count := 0
-	err := filepath.WalkDir(app, func(path string, e fs.DirEntry, err error) error {
-		if err != nil || path == app {
-			return err
-		}
-		include, err := staticAsset(app, path, e)
-		if err != nil || !include {
-			return err
-		}
-		count++
-		if count > maxPublicAssets {
-			return errors.New("automatic static site exceeds file limit; use an explicit recipe")
-		}
-		rel, err := filepath.Rel(app, path)
+	included := map[string]bool{}
+	queue := []string{staticIndex}
+	queued := map[string]bool{staticIndex: true}
+	bytesRead, references := 0, 0
+	for len(queue) > 0 {
+		rel := queue[0]
+		queue = queue[1:]
+		full, err := staticLocalFile(app, rel)
 		if err != nil {
-			return err
+			return "", err
 		}
-		dir := filepath.Dir(rel)
-		groups[dir] = append(groups[dir], filepath.ToSlash(rel))
-		return nil
-	})
-	if err != nil {
-		return "", err
+		if full == "" {
+			continue
+		}
+		info, err := os.Stat(full)
+		if err != nil {
+			return "", err
+		}
+		ext := strings.ToLower(path.Ext(rel))
+		if info.Size() > int64(maxStaticBytes-bytesRead) ||
+			((ext == staticHTML || ext == staticHTM || ext == staticCSS) && info.Size() > maxStaticDocumentBytes) {
+			return "", errors.New("automatic static site exceeds input limit; use an explicit recipe")
+		}
+		// The path is rooted and checked component-by-component by staticLocalFile.
+		//nolint:gosec // G304: only validated regular files beneath the app root are read.
+		data, err := os.ReadFile(full)
+		if err != nil {
+			return "", err
+		}
+		bytesRead += len(data)
+		if bytesRead > maxStaticBytes {
+			return "", errors.New("automatic static site exceeds input limit; use an explicit recipe")
+		}
+		included[rel] = true
+		var refs []reference
+		switch ext {
+		case staticHTML, staticHTM:
+			refs, err = htmlReferences(data)
+			if err != nil {
+				return "", fmt.Errorf("%s: %w", rel, err)
+			}
+		case staticCSS:
+			refs = cssReferences(string(data))
+		}
+		references += len(refs)
+		if references > maxStaticReferences {
+			return "", errors.New("automatic static site exceeds reference limit; use an explicit recipe")
+		}
+		for _, ref := range refs {
+			resolved, err := resolveStaticURL(rel, ref.value)
+			if err != nil {
+				return "", err
+			}
+			if resolved == "" {
+				continue
+			}
+			if queued[resolved] {
+				continue
+			}
+			full, err := staticLocalFile(app, resolved)
+			directory := ref.navigation && errors.Is(err, errStaticDirectory)
+			if directory {
+				resolved = path.Join(resolved, staticIndex)
+				if queued[resolved] {
+					continue
+				}
+				full, err = staticLocalFile(app, resolved)
+			}
+			if err != nil {
+				return "", err
+			}
+			if full == "" {
+				if ref.navigation && (path.Ext(resolved) == "" || directory || directoryFormURL(ref.value)) {
+					continue
+				}
+				return "", fmt.Errorf("referenced static file %q does not exist", resolved)
+			}
+			if len(queued) >= maxPublicAssets {
+				return "", errors.New("automatic static site exceeds file limit; use an explicit recipe")
+			}
+			queued[resolved] = true
+			queue = append(queue, resolved)
+		}
+	}
+	groups := map[string][]string{}
+	for rel := range included {
+		dir := path.Dir(rel)
+		groups[dir] = append(groups[dir], rel)
 	}
 	dirs := make([]string, 0, len(groups))
 	for dir := range groups {
@@ -120,12 +133,300 @@ func renderHTMLSite(app, content string) (string, error) {
 	var lines []string
 	for _, dir := range dirs {
 		args := groups[dir]
-		args = append(args, filepath.ToSlash(filepath.Join("/usr/share/nginx/html", dir))+"/")
-		data, err := json.Marshal(args)
+		sort.Strings(args)
+		dest := path.Join("/usr/share/nginx/html", dir) + "/"
+		data, err := json.Marshal(append(args, dest))
 		if err != nil {
 			return "", err
 		}
 		lines = append(lines, "COPY "+string(data))
 	}
 	return strings.Replace(content, "__PUBLIC_FILES__", strings.Join(lines, "\n"), 1), nil
+}
+
+type reference struct {
+	value      string
+	navigation bool
+}
+
+const htmlHref = "href"
+const htmlSrc = "src"
+const htmlSrcset = "srcset"
+const cssURLPrefixLength = 4
+
+//nolint:gocyclo // One token pass tracks inline CSS and resource attributes.
+func htmlReferences(data []byte) ([]reference, error) {
+	z := html.NewTokenizer(strings.NewReader(string(data)))
+	var out []reference
+	inStyle := false
+	attrs := map[string][]string{
+		"a": {htmlHref}, "area": {htmlHref}, "link": {htmlHref}, "script": {htmlSrc},
+		"img": {htmlSrc, htmlSrcset}, "source": {htmlSrc, htmlSrcset}, "video": {htmlSrc, "poster"},
+		"audio": {htmlSrc}, "iframe": {htmlSrc}, "object": {"data"}, "embed": {htmlSrc},
+		"form": {"action"}, "input": {htmlSrc, "formaction"}, "track": {htmlSrc},
+	}
+	for {
+		tt := z.Next()
+		if tt == html.ErrorToken {
+			break
+		}
+		if tt == html.TextToken && inStyle {
+			out = append(out, cssReferences(string(z.Raw()))...)
+		}
+		if tt == html.EndTagToken {
+			inStyle = false
+		}
+		if tt != html.StartTagToken && tt != html.SelfClosingTagToken {
+			continue
+		}
+		name, hasAttrs := z.TagName()
+		tag := string(name)
+		inStyle = tag == "style"
+		if !hasAttrs {
+			continue
+		}
+		allowed := attrs[tag]
+		for {
+			k, v, more := z.TagAttr()
+			if tag == "base" && string(k) == htmlHref {
+				return nil, errors.New("base href is unsupported for automatic static publishing")
+			}
+			if string(k) == "style" {
+				out = append(out, cssReferences(string(v))...)
+			}
+			if slicesContains(allowed, string(k)) {
+				if string(k) == htmlSrcset {
+					for _, item := range strings.Split(string(v), ",") {
+						fields := strings.Fields(item)
+						if len(fields) > 0 {
+							out = append(out, reference{value: fields[0]})
+						}
+					}
+				} else {
+					out = append(out, reference{value: string(v), navigation: tag == "a" || tag == "area" || tag == "form"})
+				}
+			}
+			if !more {
+				break
+			}
+		}
+	}
+	return out, nil
+}
+func slicesContains(ss []string, s string) bool {
+	for _, v := range ss {
+		if v == s {
+			return true
+		}
+	}
+	return false
+}
+func directoryFormURL(raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	return err == nil && strings.HasSuffix(u.Path, "/")
+}
+
+func resolveStaticURL(from, raw string) (string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || strings.HasPrefix(raw, "#") {
+		return "", nil
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "", fmt.Errorf("invalid static reference %q", raw)
+	}
+	if u.Scheme != "" || u.Host != "" {
+		return "", nil
+	}
+	decoded, err := url.PathUnescape(u.EscapedPath())
+	if err != nil {
+		return "", fmt.Errorf("invalid escaped static reference %q", raw)
+	}
+	if decoded == "" {
+		return "", nil
+	}
+	decoded = strings.ReplaceAll(decoded, "\\", "/")
+	trailingSlash := strings.HasSuffix(decoded, "/")
+	var joined string
+	if strings.HasPrefix(decoded, "/") {
+		joined = path.Clean(strings.TrimPrefix(decoded, "/"))
+	} else {
+		joined = path.Clean(path.Join(path.Dir(from), decoded))
+	}
+	if joined == "." {
+		return "", nil
+	}
+	if trailingSlash {
+		joined = path.Join(joined, staticIndex)
+	}
+	if joined == ".." || strings.HasPrefix(joined, "../") {
+		return "", fmt.Errorf("static reference escapes app: %q", raw)
+	}
+	return joined, nil
+}
+func staticLocalFile(app, rel string) (string, error) {
+	if path.IsAbs(rel) || rel == ".." || strings.HasPrefix(rel, "../") {
+		return "", fmt.Errorf("unsafe static path %q", rel)
+	}
+	parts := strings.Split(rel, "/")
+	cur := app
+	for i, p := range parts {
+		if !publicFilename.MatchString(p) || privateStaticComponent(p) {
+			return "", fmt.Errorf("unsafe static filename %q", rel)
+		}
+		cur = filepath.Join(cur, p)
+		info, err := os.Lstat(cur)
+		if os.IsNotExist(err) {
+			return "", nil
+		}
+		if err != nil {
+			return "", err
+		}
+		if info.Mode()&fs.ModeSymlink != 0 {
+			return "", fmt.Errorf("symlink in static path %q", rel)
+		}
+		if i < len(parts)-1 && !info.IsDir() {
+			return "", fmt.Errorf("non-directory in static path %q", rel)
+		}
+		if i == len(parts)-1 {
+			if info.IsDir() {
+				return "", fmt.Errorf("%w: %q", errStaticDirectory, rel)
+			}
+			if !info.Mode().IsRegular() {
+				return "", fmt.Errorf("non-regular static file %q", rel)
+			}
+			if !publicStaticType(p) {
+				return "", fmt.Errorf("static file type is not eligible for publication: %q", rel)
+			}
+			return cur, nil
+		}
+	}
+	return "", nil
+}
+
+// References express intent, not permission to publish credentials or build manifests.
+func privateStaticComponent(name string) bool {
+	switch strings.ToLower(name) {
+	case "credentials", "secrets", "private", "credentials.json", "secrets.json",
+		"package.json", "package-lock.json", bowerManifest, "composer.json", "tsconfig.json":
+		return true
+	}
+	return false
+}
+
+func publicStaticType(name string) bool {
+	name = strings.ToLower(name)
+	switch path.Ext(name) {
+	case staticHTML, staticHTM, staticCSS, ".js", ".mjs", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".svg", ".ico",
+		".woff", ".woff2", ".ttf", ".otf", ".eot", ".webmanifest", ".wav", ".mp3", ".ogg", ".m4a", ".cur",
+		".mp4", ".webm", ".vtt", ".wasm", ".pdf", ".json":
+		return true
+	}
+	return name == "robots.txt" || name == "sitemap.xml" || name == "browserconfig.xml"
+}
+
+// CSS extraction recognizes url() and @import while skipping comments and strings not in those constructs.
+//
+//nolint:gocyclo // A compact scanner handles comments, strings, url() and imports without interpreting CSS.
+func cssReferences(s string) []reference {
+	var out []reference
+	for i := 0; i < len(s); {
+		if strings.HasPrefix(s[i:], "/*") {
+			if j := strings.Index(s[i+2:], "*/"); j >= 0 {
+				i += j + 4
+			} else {
+				break
+			}
+			continue
+		}
+		if s[i] == '\'' || s[i] == '"' {
+			q := s[i]
+			i++
+			for i < len(s) {
+				if s[i] == '\\' {
+					i += 2
+					continue
+				}
+				if s[i] == q {
+					i++
+					break
+				}
+				i++
+			}
+			continue
+		}
+		if i+4 <= len(s) && strings.EqualFold(s[i:i+4], "url(") {
+			v, next := cssFunction(s, i+cssURLPrefixLength)
+			if next <= i {
+				i++
+				continue
+			}
+			if v != "" {
+				out = append(out, reference{value: v})
+			}
+			i = next
+			continue
+		}
+		if i+7 <= len(s) && strings.EqualFold(s[i:i+7], "@import") {
+			i += 7
+			for i < len(s) && (s[i] == ' ' || s[i] == '\t' || s[i] == '\r' || s[i] == '\n') {
+				i++
+			}
+			if i+4 <= len(s) && strings.EqualFold(s[i:i+4], "url(") {
+				v, n := cssFunction(s, i+cssURLPrefixLength)
+				if v != "" {
+					out = append(out, reference{value: v})
+				}
+				i = n
+				continue
+			}
+			if i < len(s) && (s[i] == '\'' || s[i] == '"') {
+				v, n := cssString(s, i)
+				out = append(out, reference{value: v})
+				i = n
+				continue
+			}
+		}
+		i++
+	}
+	return out
+}
+func cssString(s string, i int) (string, int) {
+	q := s[i]
+	i++
+	start := i
+	var b strings.Builder
+	for i < len(s) {
+		if s[i] == '\\' && i+1 < len(s) {
+			b.WriteString(s[start:i])
+			b.WriteByte(s[i+1])
+			i += 2
+			start = i
+			continue
+		}
+		if s[i] == q {
+			b.WriteString(s[start:i])
+			return b.String(), i + 1
+		}
+		i++
+	}
+	b.WriteString(s[start:])
+	return b.String(), i
+}
+func cssFunction(s string, i int) (string, int) {
+	for i < len(s) && (s[i] == ' ' || s[i] == '\n' || s[i] == '\t') {
+		i++
+	}
+	if i < len(s) && (s[i] == '\'' || s[i] == '"') {
+		v, n := cssString(s, i)
+		for n < len(s) && s[n] != ')' {
+			n++
+		}
+		return v, min(n+1, len(s))
+	}
+	start := i
+	for i < len(s) && s[i] != ')' {
+		i++
+	}
+	return strings.TrimSpace(s[start:i]), min(i+1, len(s))
 }

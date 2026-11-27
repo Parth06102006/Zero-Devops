@@ -1,20 +1,30 @@
 package deployments
 
 import (
+	"Zero_Devops/worker_server/internal/domain"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
-	"Zero_Devops/worker_server/internal/domain"
-
 	"go.uber.org/zap"
 )
 
-func TestManifestlessStaticSiteCopiesOnlyPublicAssets(t *testing.T) {
+func TestManifestlessStaticSiteTracesReferences(t *testing.T) {
 	app := t.TempDir()
-	for _, f := range []string{"index.html", "js/site.js", "style/site.css", ".env.local-test", ".git/config", ".github/workflows/build.yml", "README.md", staticReadme, "photos/Clear.jpg", "pictures/portrait.jpg", "favicon/favicon.ico", "meta/.private.png", "audio/effect.wav", "sounds/music.ogg", "icon.cur", "robots.txt", "sitemap.xml", netlifyConfig, "images/design.psd", "help/diagram.gif", "license.txt", "ReadMe.txt", "js/site.js.map", "images/banner (2).png", staticLicence, "styles/_base.scss", "styles/_theme.sass"} {
-		writeFile(t, app, f, "fixture")
+	files := map[string]string{
+		"index.html":              `<a href="pages/about.html?x=1#top">About</a><img src="images/a.png"><link rel="stylesheet" href="assets/theme/site.css"><a href="download/files/manual.pdf">PDF</a><script src="scripts/data.json"></script>`,
+		"pages/about.html":        `<img src="../images/b.png"><a href="/missing-route">route</a><a href="/missing-directory/">directory route</a>`,
+		"assets/theme/site.css":   `@import "nested.css"; .x{background:url(../../images/bg.png)}`,
+		"assets/theme/nested.css": `.y{background:url("../../images/another.png")}`,
+		"images/a.png":            "a", "images/b.png": "b", "images/bg.png": "bg", "images/another.png": "x", "download/files/manual.pdf": "pdf", "scripts/data.json": "{}",
+		"archive.zip": "unrelated", bowerManifest: "{}", "notes.txt": "unrelated", ".secret": "secret",
+	}
+	for p, v := range files {
+		writeFile(t, app, p, v)
+	}
+	if err := os.Symlink(filepath.Join(app, "archive.zip"), filepath.Join(app, "unrelated-link")); err != nil {
+		t.Fatal(err)
 	}
 	b, _, ctx, err := prepareApp(app, app, domain.DeployJob{}, zap.NewNop())
 	if err != nil {
@@ -28,40 +38,99 @@ func TestManifestlessStaticSiteCopiesOnlyPublicAssets(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := string(data)
-	for _, need := range []string{`"index.html"`, `"js/site.js"`, `"style/site.css"`, `"photos/Clear.jpg"`, `"pictures/portrait.jpg"`, `"favicon/favicon.ico"`, `"audio/effect.wav"`, `"sounds/music.ogg"`, `"icon.cur"`, `"robots.txt"`, `"sitemap.xml"`, `"help/diagram.gif"`, `"images/banner (2).png"`} {
+	for _, need := range []string{`"index.html"`, `"pages/about.html"`, `"assets/theme/site.css"`, `"assets/theme/nested.css"`, `"download/files/manual.pdf"`, `"scripts/data.json"`, `"images/another.png"`, `"images/bg.png"`, `"images/b.png"`, `"images/a.png"`} {
 		if !strings.Contains(text, need) {
-			t.Fatalf("public asset not packaged: %s", need)
+			t.Errorf("referenced file missing: %s", need)
 		}
 	}
-	for _, bad := range []string{"COPY .", `"."`, ".env.local-test", ".git", staticReadme, ".private.png", netlifyConfig, "design.psd", "license.txt", "ReadMe.txt", "site.js.map", staticLicence, "_base.scss", "_theme.sass"} {
+	for _, bad := range []string{"archive.zip", bowerManifest, "notes.txt", ".secret", "unrelated-link"} {
 		if strings.Contains(text, bad) {
-			t.Fatalf("published private or unrelated file: %s", bad)
+			t.Errorf("unreferenced file included: %s", bad)
 		}
 	}
-}
-
-func TestHTMLRejectsSymlinkedAssets(t *testing.T) {
-	app := t.TempDir()
-	writeFile(t, app, "index.html", "hello")
-	writeFile(t, app, "cursor.cur", "not copied through a symlink")
-	if err := os.Symlink(filepath.Join(app, "cursor.cur"), filepath.Join(app, "alias.cur")); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, _, err := prepareApp(app, app, domain.DeployJob{}, zap.NewNop()); err == nil {
-		t.Fatal("symlinked asset accepted")
+	if strings.Contains(text, "COPY .") || strings.Contains(text, "*") {
+		t.Fatal("unsafe broad COPY")
 	}
 }
 
-func TestHTMLDoesNotPublishMixedOrAmbiguousProject(t *testing.T) {
-	for _, path := range []string{"WEB-INF/web.xml", "backend/service.js", "package.json", "js/private.pem", "photos/server.php", "pictures/server.php", "favicon/private.pem", "audio/server.php", "sounds/private.pem", "private/robots.txt", "js/sitemap.xml", "_headers", "private.map", "styles/_data.json", "styles/_trick.scss/index.html", "*.js", "archive.zip", "data.bin"} {
-		t.Run(path, func(t *testing.T) {
+func TestHTMLRejectsUnsafeReferences(t *testing.T) {
+	for _, tc := range []struct {
+		name, reference string
+		symlink         bool
+	}{{"secret", "../.env", false}, {"backend", "server.php", false}, {"traversal", "../../outside.png", false}, {"symlink", "alias.png", true}, {"glob", "*.png", false}} {
+		t.Run(tc.name, func(t *testing.T) {
 			app := t.TempDir()
-			writeFile(t, app, "index.html", "hello")
-			writeFile(t, app, path, "{}")
-			b, _, _, err := prepareApp(app, app, domain.DeployJob{}, zap.NewNop())
-			if err == nil && b == htmlBuilder {
-				t.Fatal("non-static application accepted")
+			writeFile(t, app, "index.html", `<img src="`+tc.reference+`">`)
+			writeFile(t, app, "server.php", "<?php")
+			writeFile(t, app, "real.png", "x")
+			if tc.symlink {
+				if err := os.Symlink(filepath.Join(app, "real.png"), filepath.Join(app, "alias.png")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, _, _, err := prepareApp(app, app, domain.DeployJob{}, zap.NewNop()); err == nil {
+				t.Fatal("unsafe reference accepted")
 			}
 		})
+	}
+}
+
+func TestHTMLRejectsReferencedPrivateFiles(t *testing.T) {
+	for _, name := range []string{"private.pem", "keys/server.key", "database.sql", "backup.zip", "package.json", bowerManifest, "credentials.json", "secrets.json", "credentials/export.json"} {
+		t.Run(name, func(t *testing.T) {
+			app := t.TempDir()
+			writeFile(t, app, "index.html", `<a href="`+name+`">Download</a>`)
+			writeFile(t, app, name, "not public")
+			if _, err := renderHTMLSite(app, "__PUBLIC_FILES__"); err == nil {
+				t.Fatal("private file accepted for publication")
+			}
+		})
+	}
+}
+
+func TestHTMLRejectsUnsupportedBaseURL(t *testing.T) {
+	app := t.TempDir()
+	writeFile(t, app, "index.html", `<base href="/cdn/"><a href="config.json">Config</a>`)
+	writeFile(t, app, "config.json", "{}")
+	if _, err := renderHTMLSite(app, "__PUBLIC_FILES__"); err == nil {
+		t.Fatal("ignored base href and published a different file")
+	}
+}
+
+func TestHTMLBoundsReferenceCount(t *testing.T) {
+	app := t.TempDir()
+	writeFile(t, app, "index.html", strings.Repeat(`<img src="image.png">`, 32769))
+	writeFile(t, app, "image.png", "image")
+	if _, err := renderHTMLSite(app, "__PUBLIC_FILES__"); err == nil {
+		t.Fatal("accepted too many references")
+	}
+}
+
+func TestStaticTracesInlineCSSAndDirectoryLinks(t *testing.T) {
+	app := t.TempDir()
+	writeFile(t, app, "index.html", `<style>.hero{background:url(hero.png)}</style><p style="background:url(bg.png)"></p><a href="/docs">Docs</a>`)
+	for _, f := range []string{"hero.png", "bg.png", "docs/index.html"} {
+		writeFile(t, app, f, "asset")
+	}
+	recipe, err := renderHTMLSite(app, "__PUBLIC_FILES__")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []string{"hero.png", "bg.png", "docs/index.html"} {
+		if !strings.Contains(recipe, `"`+f+`"`) {
+			t.Errorf("referenced file missing: %s", f)
+		}
+	}
+}
+
+func TestUnreferencedSymlinkIsIgnored(t *testing.T) {
+	app := t.TempDir()
+	writeFile(t, app, "index.html", "<p>ok</p>")
+	writeFile(t, app, "secret", "x")
+	if err := os.Symlink(filepath.Join(app, "secret"), filepath.Join(app, "unrelated")); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := prepareApp(app, app, domain.DeployJob{}, zap.NewNop()); err != nil {
+		t.Fatal(err)
 	}
 }
