@@ -1,8 +1,8 @@
 # Zero DevOps Worker Server
 
-Go build worker that consumes V1 `deploy.jobs` from RabbitMQ, checks out an exact commit SHA, builds images with Buildah, and publishes status updates. The static path uploads an image tar to Cloudflare R2; dynamic publication remains a stub.
+Go build worker that consumes V1 and V2 `deploy.jobs` from RabbitMQ, checks out an exact commit SHA, builds images with Buildah, and publishes status updates. Static and explicitly selected Dockerfile builds upload an image archive to Cloudflare R2; generated dynamic builds have no image publication yet.
 
-It does not expose an HTTP API. Jobs are produced only by the outbox dispatcher in `server/`. Shared contract: [`schemas/deploy-jobs-v1.schema.json`](../schemas/deploy-jobs-v1.schema.json). System overview: [`docs/architecture.md`](../docs/architecture.md). Target Buildah design notes: [`docs/buildah-webhook-worker-architecture.md`](../docs/buildah-webhook-worker-architecture.md).
+It does not expose an HTTP API. Jobs are produced only by the outbox dispatcher in `server/`. Shared schemas: [V1](../schemas/deploy-jobs-v1.schema.json) and [V2](../schemas/deploy-jobs-v2.schema.json). System overview: [`docs/architecture.md`](../docs/architecture.md). Target Buildah design notes: [`docs/buildah-webhook-worker-architecture.md`](../docs/buildah-webhook-worker-architecture.md).
 
 ## Architecture
 
@@ -10,7 +10,7 @@ It does not expose an HTTP API. Jobs are produced only by the outbox dispatcher 
 | --- | --- |
 | `internal/worker` | RabbitMQ consumer loop (manual ack, prefetch 1), retry / DLQ policy |
 | `internal/deployments` | Clone exact SHA, framework/package-manager detection, Dockerfile templating, Buildah build + archive export |
-| `internal/deployments/contract` | V1 `deploy.jobs` Go types + validation (mirrors server) |
+| `internal/deployments/contract` | V1/V2 `deploy.jobs` Go types and validation |
 | `internal/queue` | Queue setup, job / status publishing |
 | `internal/upload` | Image-tar upload to Cloudflare R2 (S3-compatible) |
 | `internal/domain` | Shared entities and interfaces |
@@ -29,15 +29,15 @@ flowchart LR
 ## Current job flow
 
 1. Consume `deploy.jobs` with **manual ack** and **QoS prefetch 1**.
-2. Decode + validate V1 body and AMQP envelope (`content_type`, `message_id`/`event_id`, `correlation_id`, `x-contract-version`). Invalid messages are **nacked without requeue** → `deploy.jobs.dlq`. Legacy/shallow job shapes are never reinterpreted.
+2. Decode and validate the versioned body and AMQP envelope (`content_type`, `message_id`/`event_id`, `correlation_id`, `x-contract-version`). Invalid messages are **nacked without requeue** → `deploy.jobs.dlq`. Legacy/shallow job shapes are never reinterpreted.
 3. Insert/reset the worker’s own `deployments` row; publish `building` on `deploy.status`.
 4. Shallow-fetch and check out the exact `commit_sha` (never the moving branch tip).
-5. Detect framework / package manager; write a Dockerfile from `templates/` (or keep an existing one).
-6. `buildah bud` → `buildah push docker-archive:...` to a local tar. Static builds upload the tar; dynamic builds use the existing finalization stub.
+5. Resolve the exact app directory. By default, detect the framework and package manager and use a template, with a bare Dockerfile as a fallback. An [explicit Dockerfile selection](../docs/worker-http-loop/dockerfile-opt-in.md) instead requires a tracked regular `Dockerfile` at that app root, with no template fallback.
+6. `buildah bud` → `buildah push docker-archive:...` to a local tar. Static and explicitly selected Dockerfile builds upload the tar; generated dynamic builds use the finalization stub.
 7. Update worker DB; publish `success` on completed builds or `canceled` after retry exhaustion. Local attempt failures remain eligible for retry.
-8. Ack on success path; on failure, re-publish the same V1 body with incremented `retry_count`, or mark canceled + DLQ when `MAX_RETRIES_COUNT` is exceeded.
+8. Ack on success; on failure, re-publish the same job version and configuration with incremented `retry_count`, or mark canceled and dead-letter the job when `MAX_RETRIES_COUNT` is exceeded.
 
-> Image creation and worker `success` do not establish deployment. Static finalization uploads a container-image tar, and dynamic finalization has no registry/runner publication yet.
+> Image creation, an R2 upload, and worker `success` do not establish that the app is deployed or serving traffic.
 
 ### Supported templates
 
@@ -53,10 +53,10 @@ flowchart LR
 
 ## Message contract (consumer rules)
 
-- Body is authoritative; `version` must be `1`.
+- The body version is authoritative: `1` or `2`. V2 requires a `dockerfile` boolean; `true` selects the explicit Dockerfile path. The server emits V1 when opt-in is false or omitted.
 - Fail closed: malformed JSON, unsupported version, schema failure, or envelope mismatch → DLQ.
-- Retries re-publish the **same** V1 body with `retry_count++`; they never reshape the message.
-- See [`server/_reference/deploy-jobs-contract.md`](../server/_reference/deploy-jobs-contract.md) for wire format and versioning policy.
+- Retries preserve the version and build configuration and increment `retry_count`. Upgrade workers before enabling V2 producers.
+- See the [Dockerfile opt-in guide](../docs/worker-http-loop/dockerfile-opt-in.md) for versioning and rollout policy.
 
 Example body (abbreviated):
 
@@ -252,7 +252,7 @@ go test ./internal/deployments/contract/... -v
 
 Aligned with [`docs/architecture.md`](../docs/architecture.md) §3:
 
-- **Publication is incomplete** — static output is an image tar rather than published web assets; dynamic finalization marks success without a registry/runner or runtime health check.
+- **Publication is incomplete** — the upload paths store a container-image archive rather than publishing an app; generated dynamic finalization marks success without a registry, runner, or runtime health check.
 - **`Insert` resets terminal rows** — `ON CONFLICT … status='pending'` can resurrect finished builds on redelivery.
 - **Retry path** re-publishes then acks; a crash between those steps can duplicate concurrent builds.
 - **V1 command propagation** — the approved executable/args are not applied. Working directory selects the app; repository-native target options are documented above.
