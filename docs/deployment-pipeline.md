@@ -1,7 +1,7 @@
 # Worker Deployment Pipeline
 
-> How `worker-server` turns a `deploy.jobs` message into a built (and, for static
-> sites, uploaded) artifact — every step, and why it exists. This documents the
+> How `worker-server` turns a `deploy.jobs` message into a built artifact and
+> uploads it for static and explicitly selected Dockerfile builds. This documents the
 > pipeline as it actually runs today; see
 > [`buildah-webhook-worker-architecture.md`](buildah-webhook-worker-architecture.md)
 > for the longer-term target design and
@@ -16,18 +16,20 @@ through these steps in order; a failure at any step short-circuits to
 flowchart TD
     A[consume deploy.jobs] --> B[mark building, broadcast]
     B --> C[clone exact commit SHA]
-    C --> D[detect framework]
+    C --> S{Explicit Dockerfile selection?}
+    S -->|yes| T[Validate tracked app-root Dockerfile and build/export]
+    T --> K
+    S -->|no| D[detect recipe]
     D -->|SSR meta-framework,\nno recipe| X1[refuse — clone/prepare failed]
     D --> E[render Dockerfile]
     E --> F[buildah build]
-    F -->|build command failed| X2[genuine build error]
-    F -->|succeeded| G{static template:\nindex.html present?}
-    G -->|no| H[SSR mismatch]
+    F -->|other build failure| X2[report build error]
+    F -->|SSR mismatch sentinel| H[Check for start script]
     H -->|has start script| I[retry once: dynamic Node path]
     H -->|no start script| X3[fail: no runnable entrypoint]
     I -->|fails too| X4[fail: fallback also failed]
-    I -->|succeeds| J
-    G -->|yes| J{static or dynamic?}
+    I -->|succeeds| L
+    F -->|succeeds| J{static or dynamic?}
     J -->|static| K[upload tar to R2,\nbroadcast success]
     J -->|dynamic| L[stub finalize,\nbroadcast success, no upload yet]
 ```
@@ -38,6 +40,7 @@ flowchart TD
 
 **What:** `worker.StartWorker` consumes `deploy.jobs` with `Qos(1, 0, false)` — one
 unacknowledged message at a time — and manually acks/nacks after processing.
+It validates the V1 or V2 body and its AMQP envelope before starting work.
 
 **Why it matters:** manual ack means a worker crash mid-build redelivers the job
 instead of silently losing it. `Qos(1)` means one worker never claims more work than
@@ -50,10 +53,8 @@ queue behind it.
 first attempt — `retryCount == 0`, so a retry doesn't double-insert), marks it
 `building`, and broadcasts that status to the server over `deploy.status`.
 
-**Why it matters:** this is the only point where the server's deployment row moves
-off its initial state. Everything downstream depends on it happening exactly once
-per job, not once per retry attempt — otherwise a retried job would redundantly
-re-insert or re-broadcast state the server already has.
+Retries skip the insert but still mark the row `building` and publish that status
+before trying the build again.
 
 ## 3. Clone the exact commit SHA
 
@@ -76,19 +77,17 @@ branch, never `HEAD`.
 
 ## 4. Detect the framework
 
-**What:** `detectFramework` runs four ordered phases — config-file match, then
-package.json dependency scan, then a Python deep-walk, then a bare-Dockerfile
-fallback — returning on the first match. Order matters: e.g. Next.js's config file is
-checked before React's dependency-only match, because every Next.js repo also has
-`react` as a dependency.
+The queued `working_dir` selects an exact app directory; `.` means the repository root.
+A recognized JavaScript workspace can supply the dependency manager, lockfile and
+build context from its root without changing the selected app.
 
-**Why it matters:** this single decision determines which Dockerfile template
-renders, whether the build even attempts to run, and — critically — whether the
-deployment is treated as static (upload files, no runtime) or dynamic (container
-keeps running). Getting it wrong doesn't always look like a failure: a
-misclassified SSR app can build "successfully" against the wrong target and produce
-something unreachable. See [static vs. SSR detection](#static-vs-ssr-detection)
-below for how this is defended.
+- **Default:** detect a framework and package manager from the selected app. If no
+  framework matches, a bare Dockerfile can take precedence over the manifestless HTML fallback.
+  The HTML fallback starts at `index.html`, follows local HTML/CSS references, and copies
+  validated files individually rather than publishing the source tree.
+- **[Explicit Dockerfile opt-in](worker-http-loop/dockerfile-opt-in.md):** V2 with
+  `dockerfile: true` uses the exact tracked regular `Dockerfile` at the selected app root
+  and builds from that directory. Missing or invalid files fail without a generated fallback.
 
 ### Static vs. SSR detection
 
@@ -104,8 +103,8 @@ config file. Two layers catch this:
   frameworks with no recipe yet (vike, Qwik City, Waku) rather than guessing. This is
   a blocklist and therefore inherently incomplete — a hand-rolled SSR setup with no
   named package, or a framework not yet on the list, won't be caught here.
-- **Layer 2 — output verification** (the `test -f .../index.html` step baked into
-  every static template, post-build): this is the actual ground truth, and it's
+- **Layer 2 — output verification** (the `test -f .../index.html` step in static
+  framework templates, post-build): this is the actual ground truth, and it's
   framework-agnostic — it doesn't need to recognize the tool that built the app, only
   whether the result looks like a static site. This is what catches everything
   Layer 1's blocklist can't, including frameworks nobody's written a check for yet.
@@ -137,10 +136,10 @@ after the fact, which is exactly the distinction the next step depends on.
 
 ## 7. Verify static output, retry if justified
 
-**What:** every static template's last builder-stage step is
+**What:** static framework templates can signal a missing entry page with
 `test -f ./__OUTPUT_DIR__/index.html || (echo "ZERODEVOPS_SSR_MISMATCH: ..." && exit 1)`.
 If `buildImage` fails, `ProcessDeployment` checks the captured output for that
-sentinel string:
+sentinel string. Explicit Dockerfile builds do not take this retry path.
 
 - **Sentinel absent** → a genuine build error (the build command itself failed).
   Fails immediately with the real compiler/bundler output.
@@ -159,22 +158,13 @@ recipe).
 
 ## 8. Finalize
 
-**What:** `ProcessDeployment` tracks `isStatic` from the detected builder's
-`DefaultOutputDir` (non-empty means static), flipping to `false` if step 7's dynamic
-retry fires. The finalize step branches on that:
+- **Static and explicitly selected Dockerfile builds** → `uploadAndFinalize`:
+  uploads the container-image archive to R2, saves the artifact URL, and publishes `success`.
+- **Generated dynamic builds**, including a successful SSR retry → `finalizeDynamicStub`:
+  publishes `success` without uploading or publishing the image.
 
-- **Static** → `uploadAndFinalize`: uploads the tar to R2, saves the output URL, marks
-  finished, and broadcasts `success` with the real URL.
-- **Dynamic** → `finalizeDynamicStub`: marks finished and broadcasts `success`, but
-  does **not** upload anywhere — there's no container registry or runner yet (see
-  [known gaps](#known-gaps)), so this is a deliberate placeholder rather than
-  uploading a tar nothing can use.
-
-**Why it matters:** a flat tar in object storage is the right artifact for a static
-site (something eventually syncs those files to a CDN) but not for a dynamic one — a
-future runner needs to `docker pull` an image, which means a registry push by digest,
-not a tar in a bucket. Uploading dynamic tars to R2 anyway would just be dead weight
-with no consumer.
+Neither branch starts the app or verifies that it serves traffic. The R2 URL is
+for the image archive, not a live application endpoint.
 
 ## Failure handling & retries
 
@@ -203,7 +193,7 @@ that actually knows an attempt is final.
 | --- | --- |
 | Dynamic images have no registry/runner — `finalizeDynamicStub` marks success but uploads nothing | Open |
 | No container ever actually *runs* to serve traffic — build stops at "image built" for both tracks | Open |
-| 14 detected frameworks have no template yet (Nuxt/SvelteKit/etc. now do; remaining gaps are lower-traffic languages) | Partially closed this session |
+| Automatic detection and recipe coverage are incomplete | Open |
 | No manual `deployment_type` override for when detection is wrong | Open |
 | `viteSSRMetaFrameworkDeps`/`astroSSRAdapterDeps` are blocklists — incomplete by construction | Open, Layer 2 is the mitigation |
 

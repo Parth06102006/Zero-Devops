@@ -1,0 +1,15 @@
+{
+  "name": "blazor-server-helloworld",
+  "repo": "dodyg/practical-aspnetcore",
+  "sha": "d4acfb416cbd8475279899ba3677487a1d1ece0f",
+  "group": "retest",
+  "started": "2026-11-25T16:58:19.793818+00:00",
+  "success": false,
+  "worker_seconds": 0.2853489320259541,
+  "rx_bytes": 0,
+  "tx_bytes": 0,
+  "error": "no framework detected",
+  "stage": "prepare",
+  "outcome": "prepare-failed",
+  "finished": "2026-11-25T16:58:23.255824+00:00"
+}

@@ -1,0 +1,26 @@
+{
+  "name": "glanceapp-glance",
+  "repo": "glanceapp/glance",
+  "sha": "53aec7f392ca72143870dcb45526ec7c80a68f32",
+  "group": "new",
+  "started": "2026-11-25T17:36:43.666315+00:00",
+  "success": false,
+  "worker_seconds": 131.03618573298445,
+  "rx_bytes": 139219813,
+  "tx_bytes": 764933,
+  "archive_bytes": 30485504,
+  "build_export_seconds": 130.834372645,
+  "context": "/tmp/src",
+  "framework": "go",
+  "manager": "npm",
+  "stage": "built",
+  "image_cmd": [
+    "/app/app"
+  ],
+  "local": null,
+  "cross": null,
+  "port": null,
+  "listeners": [],
+  "outcome": "startup-no-listener",
+  "finished": "2026-11-25T17:38:58.102416+00:00"
+}

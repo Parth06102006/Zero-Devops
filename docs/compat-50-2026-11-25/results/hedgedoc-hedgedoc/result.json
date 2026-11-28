@@ -1,0 +1,15 @@
+{
+  "name": "hedgedoc-hedgedoc",
+  "repo": "hedgedoc/hedgedoc",
+  "sha": "c937fd26b5d20ca8b2c5fd26e5b467f0a5c03e08",
+  "group": "new",
+  "started": "2026-11-25T17:36:40.920381+00:00",
+  "success": false,
+  "worker_seconds": 0.26076216000365093,
+  "rx_bytes": 0,
+  "tx_bytes": 0,
+  "error": "lstat /tmp/src/.env: no such file or directory",
+  "stage": "prepare",
+  "outcome": "prepare-failed",
+  "finished": "2026-11-25T17:36:43.105996+00:00"
+}

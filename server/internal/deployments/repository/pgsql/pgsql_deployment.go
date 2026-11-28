@@ -225,12 +225,9 @@ func (m *pgSQLDeploymentRepository) StoreWebhookBuildWithOutbox(ctx context.Cont
 			ScannerPolicyVersion: params.ConfigurationSnapshot.ScannerPolicyVersion,
 		},
 	}
-	if err := job.Validate(); err != nil {
-		return nil, fmt.Errorf("invalid deploy.jobs V1 outbox payload: %w", err)
-	}
-	payload, err := json.Marshal(job)
+	version, payload, err := contract.EncodeOutbox(job, params.ConfigurationSnapshot.Dockerfile)
 	if err != nil {
-		return nil, fmt.Errorf("marshal deploy.jobs V1 payload: %w", err)
+		return nil, fmt.Errorf("encode deploy.jobs outbox payload: %w", err)
 	}
 
 	outboxQuery := `
@@ -239,7 +236,7 @@ func (m *pgSQLDeploymentRepository) StoreWebhookBuildWithOutbox(ctx context.Cont
 		) VALUES ($1, $2, $3, $4, $5)
 	`
 	if _, err := tx.ExecContext(ctx, outboxQuery,
-		deployment.ID, domain.WebhookBuildEventType, contract.VersionV1, payload, domain.OutboxStatePending,
+		deployment.ID, domain.WebhookBuildEventType, version, payload, domain.OutboxStatePending,
 	); err != nil {
 		log := appmiddleware.LoggerFromContext(ctx)
 		log.Error("failed to store webhook build outbox event", zap.Error(err))
@@ -468,12 +465,9 @@ func (m *pgSQLDeploymentRepository) StoreProjectBuildWithOutbox(
 			ScannerPolicyVersion: d.ConfigurationSnapshot.ScannerPolicyVersion,
 		},
 	}
-	if err := job.Validate(); err != nil {
-		return nil, fmt.Errorf("invalid deploy.jobs V1 outbox payload: %w", err)
-	}
-	payload, err := json.Marshal(job)
+	version, payload, err := contract.EncodeOutbox(job, d.ConfigurationSnapshot.Dockerfile)
 	if err != nil {
-		return nil, fmt.Errorf("marshal deploy.jobs V1 payload: %w", err)
+		return nil, fmt.Errorf("encode deploy.jobs outbox payload: %w", err)
 	}
 
 	outboxQuery := `
@@ -482,7 +476,7 @@ func (m *pgSQLDeploymentRepository) StoreProjectBuildWithOutbox(
 		) VALUES ($1, $2, $3, $4, $5)
 	`
 	if _, err := tx.ExecContext(ctx, outboxQuery,
-		d.ID, domain.WebhookBuildEventType, contract.VersionV1, payload, domain.OutboxStatePending,
+		d.ID, domain.WebhookBuildEventType, version, payload, domain.OutboxStatePending,
 	); err != nil {
 		log := appmiddleware.LoggerFromContext(ctx)
 		log.Error("failed to store project build outbox event", zap.Error(err))

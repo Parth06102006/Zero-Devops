@@ -1,0 +1,55 @@
+{
+  "name": "docker-welcome-to-docker",
+  "repo": "docker/welcome-to-docker",
+  "sha": "68c1b9f87c41fb3fef2667e27149865c2f42d1eb",
+  "group": "new",
+  "started": "2026-11-25T17:04:16.055793+00:00",
+  "success": true,
+  "worker_seconds": 148.49584078098997,
+  "rx_bytes": 138962108,
+  "tx_bytes": 1783177,
+  "archive_bytes": 189692928,
+  "build_export_seconds": 148.269191646,
+  "context": "/tmp/src",
+  "framework": "react",
+  "manager": "npm",
+  "stage": "built",
+  "image_cmd": [
+    "docker-entrypoint.sh",
+    "serve",
+    "-s",
+    "build",
+    "-l",
+    "3000"
+  ],
+  "local": {
+    "ok": true,
+    "port": 3000,
+    "status": 200,
+    "curl_rc": 0,
+    "seconds": 0.063082,
+    "ttfb_seconds": 0.063036,
+    "bytes": 651,
+    "effective": "http://127.0.0.1:3000/",
+    "sha256": "63d8265e2a38af07f47d92de7e5832083905e9c0a47c9945e9862a5eb728eba8",
+    "marker": true
+  },
+  "cross": {
+    "ok": true,
+    "port": 3000,
+    "status": 200,
+    "curl_rc": 0,
+    "seconds": 0.006054,
+    "ttfb_seconds": 0.006012,
+    "bytes": 651,
+    "effective": "http://zd50-dd5fe43-case:3000/",
+    "sha256": "63d8265e2a38af07f47d92de7e5832083905e9c0a47c9945e9862a5eb728eba8",
+    "marker": true
+  },
+  "port": 3000,
+  "listeners": [
+    3000
+  ],
+  "outcome": "http-pass",
+  "finished": "2026-11-25T17:06:49.506182+00:00"
+}

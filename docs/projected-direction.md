@@ -33,9 +33,9 @@ flowchart LR
     Digest --> Logs
 ```
 
-Compared to today, four things change: builds are triggered by webhooks rather than only
-manually, delivery goes through an outbox instead of a direct publish, builds run under
-Buildah rather than Docker, and the output is a registry digest rather than a local tar.
+Manual and webhook triggers, transactional outbox delivery, and Buildah builds are
+already implemented. Registry publication by digest and a runtime for the resulting
+images remain future work. See the [current pipeline](deployment-pipeline.md).
 
 ---
 
@@ -43,12 +43,12 @@ Buildah rather than Docker, and the output is a registry digest rather than a lo
 
 | Concern | Today | Target |
 | --- | --- | --- |
-| Build trigger | Manual `POST /projects/:id/builds` only | Manual plus signed GitHub webhook push events |
-| Job delivery | Direct RabbitMQ publish from the request path | Transactional outbox with publisher confirms |
-| Status handling | Auto-ack consumer | Manual ack, idempotent transitions, retry and DLQ |
-| Build engine | Docker daemon, no resource caps | Rootless Buildah behind a `BuildExecutor` interface, with CPU/memory/PID/disk limits |
-| Build output | `docker save` tar uploaded to Cloudflare R2 | OCI image pushed to a registry, addressed by digest |
-| Installation lifecycle | Status column exists, set manually | Driven by `installation` webhook events |
+| Build trigger | Manual builds and signed GitHub push webhooks | Same |
+| Job delivery | Transactional outbox with publisher confirms | Same, with broader failure-recovery validation |
+| Status handling | Manual ack, guarded transitions, retries and DLQ | Broader recovery and redelivery validation |
+| Build engine | Buildah build and archive export | Dedicated, resource-limited build boundary behind a `BuildExecutor` interface |
+| Build output | R2 archive for static and explicit Dockerfile builds; generated dynamic images are not published | OCI image pushed to a registry, addressed by digest |
+| Installation lifecycle | Driven by `installation` webhook events | Same |
 | Repository cache | Redis cache with TTL | TTL plus webhook-driven invalidation |
 | Build logs | Worker-side only | Bounded, persisted, retrievable via signed URL |
 | Client | Landing page, shell, auth guard | Repository picker, project form, build views, live status |
@@ -57,8 +57,8 @@ Buildah rather than Docker, and the output is a registry digest rather than a lo
 
 ## 3. Sequenced roadmap
 
-Ordered so each phase is independently shippable and never leaves the system in a state where
-a partially built feature can trigger a real build.
+This is the original sequencing, including phases already implemented above. Each
+remaining change should be independently shippable.
 
 ```mermaid
 flowchart TD
@@ -123,8 +123,8 @@ With ingress, lifecycle, and delivery reliable, push events can create builds:
 
 ### Phase 6 — Buildah executor
 
-Introduce a `BuildExecutor` interface and put Buildah behind it, keeping the Docker path as a
-fallback during migration.
+Buildah is already the worker's build engine. The remaining target is to harden
+and isolate it behind a `BuildExecutor` interface.
 
 - Rootless builds, no privileged daemon access.
 - Per-job timeout plus CPU, memory, PID, and disk limits.
@@ -154,12 +154,10 @@ detail with status. Polling first, live updates once Phase 8 lands.
 
 ## 4. Contract policy
 
-`schemas/deploy-jobs-v1.schema.json` is the single source of truth for `deploy.jobs`. V1 is
-immutable. None of the phases above introduce a breaking change to it.
-
-If a V2 becomes necessary, it ships alongside V1 for a bounded window: the server publishes
-both, the worker consumes both, and V1 retires only after no V1 producers remain. `deploy.status`
-stays a deliberately looser contract so status evolution does not force a job-contract bump.
+The immutable [V1 schema](../schemas/deploy-jobs-v1.schema.json) remains the default.
+[V2](../schemas/deploy-jobs-v2.schema.json) is used for [explicit Dockerfile opt-in](worker-http-loop/dockerfile-opt-in.md).
+The server publishes one version per job; the worker accepts both. Upgrade workers
+before enabling V2 producers. `deploy.status` evolves separately.
 
 ---
 

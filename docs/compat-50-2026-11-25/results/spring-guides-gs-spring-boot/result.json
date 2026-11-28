@@ -1,0 +1,53 @@
+{
+  "name": "spring-guides-gs-spring-boot",
+  "repo": "spring-guides/gs-spring-boot",
+  "sha": "67f4b536d49d0fe43b67650534aed44ddffb40a3",
+  "group": "new",
+  "started": "2026-11-25T17:16:35.047636+00:00",
+  "success": true,
+  "worker_seconds": 69.44200998399174,
+  "rx_bytes": 516090850,
+  "tx_bytes": 977643,
+  "archive_bytes": 237692416,
+  "build_export_seconds": 69.284138636,
+  "context": "/tmp/src/complete",
+  "framework": "java-maven",
+  "manager": "npm",
+  "stage": "built",
+  "image_cmd": [
+    "/__cacert_entrypoint.sh",
+    "java",
+    "-jar",
+    "/app/app.jar"
+  ],
+  "local": {
+    "ok": true,
+    "port": 8080,
+    "status": 200,
+    "curl_rc": 0,
+    "seconds": 0.349915,
+    "ttfb_seconds": 0.349874,
+    "bytes": 27,
+    "effective": "http://127.0.0.1:8080/",
+    "sha256": "4955b58b09e6866ac1e50a0c7af894d7a57c7ea5324426e01a883c59ad559bb8",
+    "marker": true
+  },
+  "cross": {
+    "ok": true,
+    "port": 8080,
+    "status": 200,
+    "curl_rc": 0,
+    "seconds": 0.009515,
+    "ttfb_seconds": 0.009471,
+    "bytes": 27,
+    "effective": "http://zd50-dd5fe43-case:8080/",
+    "sha256": "4955b58b09e6866ac1e50a0c7af894d7a57c7ea5324426e01a883c59ad559bb8",
+    "marker": true
+  },
+  "port": 8080,
+  "listeners": [
+    8080
+  ],
+  "outcome": "http-pass",
+  "finished": "2026-11-25T17:17:59.708178+00:00"
+}

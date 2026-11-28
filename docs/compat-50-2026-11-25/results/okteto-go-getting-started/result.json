@@ -1,0 +1,50 @@
+{
+  "name": "okteto-go-getting-started",
+  "repo": "okteto/go-getting-started",
+  "sha": "162e009ae9cfb30f187276e7fa7ea62650c49688",
+  "group": "new",
+  "started": "2026-11-25T17:09:25.950849+00:00",
+  "success": true,
+  "worker_seconds": 71.66266001798795,
+  "rx_bytes": 75652909,
+  "tx_bytes": 189525,
+  "archive_bytes": 16919040,
+  "build_export_seconds": 71.498352251,
+  "context": "/tmp/src",
+  "framework": "go",
+  "manager": "npm",
+  "stage": "built",
+  "image_cmd": [
+    "/app/app"
+  ],
+  "local": {
+    "ok": true,
+    "port": 8080,
+    "status": 200,
+    "curl_rc": 0,
+    "seconds": 0.003434,
+    "ttfb_seconds": 0.003375,
+    "bytes": 6664,
+    "effective": "http://127.0.0.1:8080/",
+    "sha256": "b7c49e6eb9d4c65324d6e45d3c8a0cdd802e0fc7a9e61ea5682675a390bd0d13",
+    "marker": true
+  },
+  "cross": {
+    "ok": true,
+    "port": 8080,
+    "status": 200,
+    "curl_rc": 0,
+    "seconds": 0.002596,
+    "ttfb_seconds": 0.002504,
+    "bytes": 6664,
+    "effective": "http://zd50-dd5fe43-case:8080/",
+    "sha256": "b7c49e6eb9d4c65324d6e45d3c8a0cdd802e0fc7a9e61ea5682675a390bd0d13",
+    "marker": true
+  },
+  "port": 8080,
+  "listeners": [
+    8080
+  ],
+  "outcome": "http-pass",
+  "finished": "2026-11-25T17:10:40.770245+00:00"
+}

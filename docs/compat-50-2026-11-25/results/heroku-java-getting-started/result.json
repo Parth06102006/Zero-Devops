@@ -1,0 +1,53 @@
+{
+  "name": "heroku-java-getting-started",
+  "repo": "heroku/java-getting-started",
+  "sha": "03e69b85ee88f39e01ccb44be71f088486912a33",
+  "group": "new",
+  "started": "2026-11-25T17:14:52.418689+00:00",
+  "success": true,
+  "worker_seconds": 85.13065366900992,
+  "rx_bytes": 504052233,
+  "tx_bytes": 902358,
+  "archive_bytes": 239928832,
+  "build_export_seconds": 84.838522638,
+  "context": "/tmp/src",
+  "framework": "java-maven",
+  "manager": "npm",
+  "stage": "built",
+  "image_cmd": [
+    "/__cacert_entrypoint.sh",
+    "java",
+    "-jar",
+    "/app/app.jar"
+  ],
+  "local": {
+    "ok": true,
+    "port": 5000,
+    "status": 200,
+    "curl_rc": 0,
+    "seconds": 1.642989,
+    "ttfb_seconds": 1.637311,
+    "bytes": 9931,
+    "effective": "http://127.0.0.1:5000/",
+    "sha256": "1e823a5a1115314920d8a62dea1fb4ed1777571a0716395cb20cabfbfeed30bc",
+    "marker": true
+  },
+  "cross": {
+    "ok": true,
+    "port": 5000,
+    "status": 200,
+    "curl_rc": 0,
+    "seconds": 0.022844,
+    "ttfb_seconds": 0.020717,
+    "bytes": 9931,
+    "effective": "http://zd50-dd5fe43-case:5000/",
+    "sha256": "1e823a5a1115314920d8a62dea1fb4ed1777571a0716395cb20cabfbfeed30bc",
+    "marker": true
+  },
+  "port": 5000,
+  "listeners": [
+    5000
+  ],
+  "outcome": "http-pass",
+  "finished": "2026-11-25T17:16:34.064661+00:00"
+}

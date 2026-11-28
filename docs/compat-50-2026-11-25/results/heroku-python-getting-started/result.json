@@ -1,0 +1,27 @@
+{
+  "name": "heroku-python-getting-started",
+  "repo": "heroku/python-getting-started",
+  "sha": "561bc55e4aaf22f98c040611fd613994547b31bb",
+  "group": "new",
+  "started": "2026-11-25T17:11:10.456997+00:00",
+  "success": false,
+  "worker_seconds": 35.76519227199606,
+  "rx_bytes": 52725547,
+  "tx_bytes": 213330,
+  "archive_bytes": 162220544,
+  "build_export_seconds": 35.591573399,
+  "context": "/tmp/src",
+  "framework": "python",
+  "manager": "pip",
+  "stage": "built",
+  "image_cmd": [
+    "python",
+    "main.py"
+  ],
+  "local": null,
+  "cross": null,
+  "port": null,
+  "listeners": [],
+  "outcome": "startup-no-listener",
+  "finished": "2026-11-25T17:11:49.331058+00:00"
+}

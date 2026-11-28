@@ -27,6 +27,8 @@ const (
 	pkgManagerYarn = "yarn"
 	pkgManagerBun  = "bun"
 
+	bunInstallFrozen = "bun install --frozen-lockfile --ignore-scripts"
+
 	// Python package managers
 	pkgManagerUV     = "uv"
 	pkgManagerPoetry = "poetry"
@@ -54,6 +56,7 @@ const (
 	frameworkVue       = "vue"
 	frameworkSolid     = "solid"
 	frameworkTanStack  = "tanstack-start"
+	frameworkNestJS    = "nestjs"
 
 	langNode       = "node"
 	langGo         = "go"
@@ -82,7 +85,7 @@ var pmInstallCommands = map[string]string{
 	pkgManagerNPM:  "npm ci --ignore-scripts",
 	pkgManagerPNPM: "pnpm install --frozen-lockfile --ignore-scripts",
 	pkgManagerYarn: "yarn install --frozen-lockfile --ignore-scripts",
-	pkgManagerBun:  "bun install --frozen-lockfile --ignore-scripts",
+	pkgManagerBun:  bunInstallFrozen,
 }
 
 // Production dependency installation is not a syntactic substitution for npm's
@@ -107,8 +110,6 @@ var buildRoot = func() string {
 	}
 	return filepath.Join(os.TempDir(), "zerodevops-build")
 }()
-
-const gitCloneTimeout = 60 * time.Second
 
 func validateCloneURL(rawURL string) error {
 	u, err := url.Parse(rawURL)
@@ -143,6 +144,10 @@ func cloneRepo(cloneURL, deploymentID, commitSHA string, credential domain.Clone
 	if !commitSHAPattern.MatchString(commitSHA) {
 		return "", fmt.Errorf("clone rejected: invalid commit SHA %q", commitSHA)
 	}
+	policy, err := readCheckoutPolicy()
+	if err != nil {
+		return "", err
+	}
 
 	destPath := filepath.Join(buildRoot, deploymentID)
 
@@ -154,7 +159,8 @@ func cloneRepo(cloneURL, deploymentID, commitSHA string, credential domain.Clone
 		return "", err
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), gitCloneTimeout)
+	const gitCommandTimeout = 30 * time.Second
+	ctx, cancel := context.WithTimeout(context.Background(), gitCommandTimeout)
 	defer cancel()
 
 	//nolint:gosec // cloneURL validated by validateCloneURL and commitSHA by commitSHAPattern above
@@ -178,12 +184,25 @@ func cloneRepo(cloneURL, deploymentID, commitSHA string, credential domain.Clone
 		"GIT_ASKPASS=" + askpassPath,
 		"GITHUB_INSTALLATION_TOKEN=" + credential.Token,
 	}
-	if err := runGitWithEnv(ctx, []string{gitChangeDirFlag, destPath, "fetch", "--depth", "1", "origin", commitSHA}, gitEnv); err != nil {
+	if err := fetchPinned(policy, func(ctx context.Context) error {
+		return runGitWithEnv(ctx, []string{gitChangeDirFlag, destPath, "fetch", "--depth", "1", "origin", commitSHA}, gitEnv)
+	}); err != nil {
 		return "", fmt.Errorf("git fetch failed: %w", err)
 	}
-	if err := runGit(ctx, []string{gitChangeDirFlag, destPath, "checkout", "FETCH_HEAD"}); err != nil {
+	checkoutCtx, checkoutCancel := context.WithTimeout(context.Background(), policy.checkout)
+	defer checkoutCancel()
+	started := time.Now()
+	if err := runGit(checkoutCtx, []string{gitChangeDirFlag, destPath, "checkout", "--detach", commitSHA}); err != nil {
 		return "", fmt.Errorf("git checkout failed: %w", err)
 	}
+	//nolint:gosec // Command and fixed arguments are constants; destPath is created under the controlled build root.
+	verify := exec.CommandContext(checkoutCtx, "git", gitChangeDirFlag, destPath, "rev-parse", "HEAD")
+	verify.WaitDelay = gitWaitDelay
+	head, err := verify.Output()
+	if err != nil || strings.TrimSpace(string(head)) != commitSHA {
+		return "", errors.New("git checkout SHA verification failed")
+	}
+	fmt.Printf("ZERODEVOPS_GIT phase=checkout seconds=%.3f verified_sha=%s\n", time.Since(started).Seconds(), commitSHA)
 
 	return destPath, nil
 }
@@ -311,8 +330,8 @@ func renderNodePackageManagerTemplate(content, pm string) string {
 		// Only swap the builder stage and unnamed runtime stages — a stage named
 		// "AS runtime" serves static files via npm's bundled `serve` and must
 		// remain Node regardless of the package manager that built the project.
-		content = strings.ReplaceAll(content, "FROM node:20-alpine AS builder", "FROM docker.io/oven/bun:1-alpine AS builder")
-		content = strings.ReplaceAll(content, "FROM node:20-alpine\n", "FROM docker.io/oven/bun:1-alpine\n")
+		content = nodeBuilderBase.ReplaceAllString(content, "FROM docker.io/oven/bun:1-alpine AS builder")
+		content = nodeUnnamedBase.ReplaceAllString(content, "FROM docker.io/oven/bun:1-alpine")
 	}
 	return content
 }
@@ -349,7 +368,7 @@ RUN pip install --no-cache-dir -r requirements.txt`)
 	return content
 }
 
-func writeDockerfile(repoPath string, builder *Builder, pm string) error {
+func writeAppDockerfile(repoPath, owner string, builder *Builder, pm string) error {
 	templatePath := filepath.Join("templates", builder.Template)
 	if builder.Template == templateDockerfile {
 		return nil
@@ -371,32 +390,150 @@ func writeDockerfile(repoPath string, builder *Builder, pm string) error {
 		}
 	}
 
-	content := string(data)
+	var content string
+	if builder == htmlBuilder {
+		content, err = renderHTMLSite(repoPath, string(data))
+	} else {
+		content, err = renderRecipe(repoPath, owner, builder, pm, string(data))
+		if err == nil && builder == gatsbyBuilder && pm == pkgManagerNPM && owner == repoPath {
+			content, err = gatsbySharpBuild(repoPath, content)
+		}
+	}
+	if err != nil {
+		return err
+	}
+	//nolint:gosec // Generated under the validated checkout, never from a queue-provided filename.
+	return os.WriteFile(filepath.Join(repoPath, templateDockerfile), []byte(content), generatedFileMode)
+}
 
+func nodeBuildSteps(repoPath, owner string, builder *Builder, pm, content string) (string, error) {
+	var err error
+	if builder == nodeBuilder && owner == repoPath {
+		pkg, err := readPackageJSON(repoPath)
+		if err != nil {
+			return "", err
+		}
+		if pkg.Scripts["build"] == "" {
+			// A plain JavaScript service has no compiler or dist directory.
+			_, runtime, _ := strings.Cut(content, "\nFROM ")
+			return "FROM " + strings.Replace(runtime, "COPY --from=builder /app/dist ./dist", "COPY . .", 1), nil
+		}
+		if pm == pkgManagerNPM {
+			return classicPrismaRecipe(repoPath, pkg, nxRuntime(repoPath, pkg, content))
+		}
+	}
+	if owner != repoPath {
+		content, err = workspaceRecipe(owner, repoPath, pm, content)
+		if err != nil {
+			return "", err
+		}
+	}
+	if builder == viteBuilder {
+		return constrainViteOutput(repoPath, pm, content)
+	}
+	return content, nil
+}
+
+func constrainViteOutput(repoPath, pm, content string) (string, error) {
+	const viteBuildStep = "RUN npm run build\n"
+	out := readConfigOutDir(repoPath, viteBuilder)
+	if out == "" || sanitizeOutputDir(out) != "" || !strings.Contains(content, viteBuildStep) {
+		return content, nil
+	}
+	pkg, err := readPackageJSON(repoPath)
+	if err != nil {
+		return "", err
+	}
+	script := strings.TrimSpace(pkg.Scripts["build"])
+	if script != "vite build" && !strings.HasSuffix(script, "&& vite build") {
+		return "", errors.New("external Vite outDir needs an explicit app-local build output")
+	}
+	// Only forward CLI options to a known Vite build, never publish a sibling source tree.
+	separator := " "
+	if pm == pkgManagerNPM {
+		separator = " -- "
+	}
+	return strings.Replace(content, viteBuildStep, "RUN npm run build"+separator+"--outDir "+outputDirPlaceholder+"\n", 1), nil
+}
+
+func renderRecipe(repoPath, owner string, builder *Builder, pm, content string) (string, error) {
+	content, err := nodeBuildSteps(repoPath, owner, builder, pm, content)
+	if err != nil {
+		return "", err
+	}
 	// Apply package-manager-specific template rendering
 	if builder.Name == langPython {
 		content = renderPythonPackageManagerTemplate(content, pm)
 	} else {
 		content = renderNodePackageManagerTemplate(content, pm)
 	}
-
-	if outDir := resolveOutputDir(repoPath, builder); outDir != "" {
-		content = strings.ReplaceAll(content, outputDirPlaceholder, outDir)
+	content, err = renderNodeToolchain(owner, content)
+	if err != nil {
+		return "", err
+	}
+	content, err = renderInstallPolicy(owner, content, pm)
+	if err != nil {
+		return "", err
+	}
+	if nodeRecipe(builder) {
+		content, err = renderNodeManifest(repoPath, owner, pm, content)
+		if err != nil {
+			return "", err
+		}
+	}
+	if builder.Name == langGo {
+		content, err = renderGoBuild(repoPath, content)
+		if err != nil {
+			return "", err
+		}
 	}
 
-	//nolint:gosec // repoPath is from cloneRepo which returns a controlled path
-	return os.WriteFile(filepath.Join(repoPath, templateDockerfile), []byte(content), 0o600) //nolint:mnd // file permission
+	options, err := readBuildOptions(repoPath)
+	if err != nil {
+		return "", err
+	}
+	if builder.Name == langPython {
+		content = flaskRuntime(repoPath, pm, content, options)
+	}
+	outDir, err := recipeOutput(repoPath, builder, options)
+	if err != nil {
+		return "", err
+	}
+	if outDir != "" {
+		content = strings.ReplaceAll(content, outputDirPlaceholder, outDir)
+	}
+	if builder.Name != langRust && builder.Name != langGo {
+		return renderRuntime(repoPath, owner, content, builder)
+	}
+	return content, nil
 }
 
 // buildImage runs buildah, streaming output live while also capturing it so a
 // failure can be classified afterward (build error vs SSR mismatch).
 func buildImage(ctx context.Context, repoPath, imageTag string) (string, error) {
-	//nolint:gosec // repoPath is from cloneRepo which validates the URL
-	cmd := exec.CommandContext(ctx, "buildah", "bud",
-		"-t", imageTag,
-		"-f", filepath.Join(repoPath, templateDockerfile),
-		repoPath,
-	)
+	return buildImageWithContext(ctx, repoPath, repoPath, imageTag, false)
+}
+
+func buildImageWithContext(ctx context.Context, appDir, contextDir, imageTag string, node bool) (string, error) {
+	args := []string{"bud", "-t", imageTag, "-f", filepath.Join(appDir, templateDockerfile)}
+	if node {
+		rules, err := workspaceIgnore(contextDir, appDir)
+		if err != nil {
+			return "", err
+		}
+		f, err := os.CreateTemp("", "zd-workspace-ignore-*")
+		if err != nil {
+			return "", err
+		}
+		defer func() { _ = os.Remove(f.Name()) }()
+		_, err = f.WriteString(rules)
+		closeErr := f.Close()
+		if err != nil || closeErr != nil {
+			return "", errors.Join(err, closeErr)
+		}
+		args = append(args, "--ignorefile", f.Name())
+	}
+	cmd := exec.CommandContext(ctx, "buildah", append(args, contextDir)...) //nolint:gosec // arguments are validated paths, not shell commands.
 	var captured bytes.Buffer
 	cmd.Stdout = io.MultiWriter(os.Stdout, &captured)
 	cmd.Stderr = io.MultiWriter(os.Stderr, &captured)
@@ -442,34 +579,86 @@ func prepareAndMarkBuilding(
 	return publishStatusUpdate(queueUsecase, job.DeploymentID, "building", "", "")
 }
 
-func cloneAndPrepare(appDir string, job domain.DeployJob, logger *zap.Logger, useBuildpacks bool) (*Builder, string, error) {
+func prepareApp(repoDir, appDir string, job domain.DeployJob, logger *zap.Logger) (*Builder, string, string, error) {
+	if job.Dockerfile {
+		if err := validateSelectedDockerfile(repoDir, appDir); err != nil {
+			return nil, "", "", err
+		}
+		return &Builder{Name: builderDocker, Template: templateDockerfile}, "", appDir, nil
+	}
 	logger.Info("detecting framework", zap.String("deployment_id", job.DeploymentID))
 	builder, err := detectFramework(appDir)
 	if err != nil {
-		return nil, "", err
+		return nil, "", "", err
 	}
-	pm := detectPackageManager(appDir)
+	owner, pm := appDir, detectPackageManager(appDir)
+	if nodeRecipe(builder) {
+		owner, err = nodeWorkspace(repoDir, appDir)
+		if err != nil {
+			return nil, "", "", err
+		}
+		var locked bool
+		pm, locked, err = nodeManager(owner)
+		if err != nil {
+			return nil, "", "", err
+		}
+		if !locked {
+			logger.Warn("unlocked install: dependencies are not reproducible; install scripts remain disabled",
+				zap.String("package_manager", pm), zap.String("deployment_id", job.DeploymentID))
+		}
+	}
 	logger.Info("framework detected", zap.String("deployment_id", job.DeploymentID), zap.String("framework", builder.Name), zap.String("package_manager", pm))
-
-	if useBuildpacks {
-		logger.Info("using Google Cloud Buildpacks for build", zap.String("deployment_id", job.DeploymentID))
-		return builder, pm, nil
-	}
 
 	if builder.Name != builderDocker {
 		logger.Info("writing Dockerfile from template", zap.String("deployment_id", job.DeploymentID), zap.String("template", builder.Template))
-		if err := writeDockerfile(appDir, builder, pm); err != nil {
-			return nil, "", err
+		if err := writeAppDockerfile(appDir, owner, builder, pm); err != nil {
+			return nil, "", "", err
 		}
 	}
-	return builder, pm, nil
+	if !nodeRecipe(builder) {
+		owner, err = prepareBuildContext(repoDir, appDir, builder)
+	}
+	return builder, pm, owner, err
 }
 
-// buildAndSaveImage builds the image and saves it to a tar, returning the captured
-// build output alongside any error so the caller can classify the failure.
-func buildAndSaveImage(ctx context.Context, job domain.DeployJob, appDir, imageTag string, logger *zap.Logger) (tarPath, buildOutput string, err error) {
+// validateSelectedDockerfile accepts only a tracked regular Dockerfile at the selected app root.
+func validateSelectedDockerfile(repoDir, appDir string) error {
+	rel, err := filepath.Rel(repoDir, appDir)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return errors.New("selected Dockerfile app escapes checkout")
+	}
+	name := templateDockerfile
+	if rel != "." {
+		name = filepath.Join(rel, templateDockerfile)
+	}
+	if !safeBuildPath.MatchString(name) || filepath.Clean(name) != name || strings.HasPrefix(name, "-") {
+		return errors.New("selected Dockerfile path is invalid")
+	}
+	const gitIndexTimeout = 5 * time.Second
+	ctx, cancel := context.WithTimeout(context.Background(), gitIndexTimeout)
+	defer cancel()
+	//nolint:gosec // Fixed git subcommand and validated checkout-relative path.
+	cmd := exec.CommandContext(ctx, "git", "-C", repoDir, "ls-files", "--error-unmatch", "--", name)
+	tracked, err := cmd.Output()
+	if err != nil || strings.TrimSpace(string(tracked)) != name {
+		return errors.New("selected app has no tracked Dockerfile")
+	}
+	info, err := os.Lstat(filepath.Join(repoDir, name))
+	if err != nil {
+		return fmt.Errorf("selected app Dockerfile unavailable: %w", err)
+	}
+	if !info.Mode().IsRegular() {
+		return errors.New("selected Dockerfile must be a regular file")
+	}
+	return nil
+}
+
+// buildAndSaveImage returns captured build output so callers can classify failures.
+func buildAndSaveImage(
+	ctx context.Context, job domain.DeployJob, appDir, contextDir, imageTag string, node bool, logger *zap.Logger,
+) (tarPath, buildOutput string, err error) {
 	logger.Info("building image with buildah", zap.String("deployment_id", job.DeploymentID), zap.String("image_tag", imageTag))
-	buildOutput, err = buildImage(ctx, appDir, imageTag)
+	buildOutput, err = buildImageWithContext(ctx, appDir, contextDir, imageTag, node)
 	if err != nil {
 		return "", buildOutput, err
 	}
@@ -493,7 +682,7 @@ func truncate(s string, n int) string {
 // retryAsDynamic handles an SSR-mismatch build failure by retrying once through the
 // generic dynamic Node path — only when a "start" script proves a server entrypoint
 // actually exists, never a blind guess.
-func retryAsDynamic(ctx context.Context, appDir string, job domain.DeployJob, imageTag string, logger *zap.Logger) (string, error) {
+func retryAsDynamic(ctx context.Context, appDir, contextDir, pm string, job domain.DeployJob, imageTag string, logger *zap.Logger) (string, error) {
 	pkg, err := readPackageJSON(appDir)
 	if err != nil || pkg == nil || !hasStartScript(pkg) {
 		return "", errors.New(`no runnable server entrypoint found (no "start" script in package.json) — set deployment_type manually in project settings`)
@@ -502,12 +691,11 @@ func retryAsDynamic(ctx context.Context, appDir string, job domain.DeployJob, im
 	logger.Info("SSR mismatch: retrying once via generic dynamic path",
 		zap.String("deployment_id", job.DeploymentID))
 
-	pm := detectPackageManager(appDir)
-	if err := writeDockerfile(appDir, nodeBuilder, pm); err != nil {
+	if err := writeAppDockerfile(appDir, contextDir, nodeBuilder, pm); err != nil {
 		return "", fmt.Errorf("writing dynamic fallback Dockerfile: %w", err)
 	}
 
-	output, err := buildImage(ctx, appDir, imageTag)
+	output, err := buildImageWithContext(ctx, appDir, contextDir, imageTag, true)
 	if err != nil {
 		return "", fmt.Errorf("dynamic fallback build also failed: %w (output: %s)", err, truncate(output, maxCapturedOutputInError))
 	}
@@ -584,24 +772,30 @@ func ProcessDeployment(
 	if err != nil {
 		return markFailed(ctx, repo, job, "resolve application directory failed: "+err.Error())
 	}
+	if err := requireContainedPath(repoPath, appDir); err != nil {
+		return markFailed(ctx, repo, job, "application path rejected: "+err.Error())
+	}
+	if err := validateContextPaths(repoPath, appDir); err != nil {
+		return markFailed(ctx, repo, job, "application context rejected: "+err.Error())
+	}
 
-	builder, _, err := cloneAndPrepare(appDir, job, logger, false)
+	builder, pm, contextDir, err := prepareApp(repoPath, appDir, job, logger)
 	if err != nil {
 		return markFailed(ctx, repo, job, "clone/prepare failed: "+err.Error())
 	}
-	isStatic := builder.DefaultOutputDir != ""
+	isStatic := builder.DefaultOutputDir != "" || job.Dockerfile
 
 	const dockerBuildTimeout = 15 * time.Minute
 	buildCtx, cancel := context.WithTimeout(context.Background(), dockerBuildTimeout)
 	defer cancel()
 
-	tarPath, buildOutput, err := buildAndSaveImage(buildCtx, job, appDir, imageTag, logger)
+	tarPath, buildOutput, err := buildAndSaveImage(buildCtx, job, appDir, contextDir, imageTag, nodeRecipe(builder), logger)
 	if err != nil {
-		if !strings.Contains(buildOutput, ssrMismatchSentinel) {
+		if job.Dockerfile || !strings.Contains(buildOutput, ssrMismatchSentinel) {
 			return markFailed(ctx, repo, job, "build failed: "+err.Error())
 		}
 
-		retryTarPath, retryErr := retryAsDynamic(buildCtx, appDir, job, imageTag, logger)
+		retryTarPath, retryErr := retryAsDynamic(buildCtx, appDir, contextDir, pm, job, imageTag, logger)
 		if retryErr != nil {
 			return markFailed(ctx, repo, job,
 				"detected server-side rendering (build succeeded but produced no static output): "+retryErr.Error())

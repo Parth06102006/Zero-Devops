@@ -1,0 +1,28 @@
+{
+  "name": "docker-getting-started-app",
+  "repo": "docker/getting-started-app",
+  "sha": "6b025fc53bc7b9bef435d6b09bcd1da5a871c9cc",
+  "group": "new",
+  "started": "2026-11-25T17:03:40.033658+00:00",
+  "success": false,
+  "worker_seconds": 29.04771927400725,
+  "rx_bytes": 71312972,
+  "tx_bytes": 412635,
+  "archive_bytes": 212473344,
+  "build_export_seconds": 28.804850828,
+  "context": "/tmp/src",
+  "framework": "node",
+  "manager": "npm",
+  "stage": "built",
+  "image_cmd": [
+    "docker-entrypoint.sh",
+    "npm",
+    "start"
+  ],
+  "local": null,
+  "cross": null,
+  "port": null,
+  "listeners": [],
+  "outcome": "startup-no-listener",
+  "finished": "2026-11-25T17:04:13.470378+00:00"
+}

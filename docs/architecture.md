@@ -11,7 +11,7 @@ The codebase is split into four top-level workspaces:
 | `client/` | Next.js 15 web UI (landing page + authenticated app shell). |
 | `server/` | Go (Echo) API server — auth, GitHub integration, projects, deployments, queueing. |
 | `worker-server/` | Go build worker — consumes deployment jobs, builds, uploads artifacts. |
-| `schemas/` | Shared versioned contracts (currently the `deploy.jobs` V1 JSON Schema). |
+| `schemas/` | Shared `deploy.jobs` V1 and V2 JSON Schemas. |
 
 The two Go services use clean-architecture-style package layout (`domain`, `usecase`,
 `repository`, `delivery/http`) and share a RabbitMQ build-job bus and a PostgreSQL
@@ -73,11 +73,13 @@ sequenceDiagram
     S->>G: OAuth, installation, repository, commit APIs
     S->>P: Store user, installation, project, deployment
     S->>R: Read/write repository-list cache
-    S->>Q: Publish deploy.jobs V1
+    S->>Q: Outbox dispatcher publishes deploy.jobs V1 or V2
     Q->>W: Consume deployment job
-    W->>W: Checkout exact SHA and detect framework
-    W->>W: Docker build and save image tar
-    W->>A: Upload image tar
+    W->>W: Checkout exact SHA and select recipe or Dockerfile
+    W->>W: Build and export image archive with Buildah
+    opt Static or explicitly selected Dockerfile
+        W->>A: Upload image archive
+    end
     W->>Q: Publish deploy.status
     Q-->>S: Status message
     S->>P: Update deployment state
@@ -90,7 +92,7 @@ sequenceDiagram
 | `internal/auth` | GitHub OAuth login/refresh/logout/current-user, JWT session cookies, auth middleware. |
 | `internal/integrations/scm` | GitHub App installation lifecycle, installation-token provider, repository listing, webhook parser/delivery. |
 | `internal/project` | Selected-project CRUD, branch/command configuration, command scanner/policy. |
-| `internal/deployments` | Deployment records, manual/webhook project builds, V1 `deploy.jobs` contract, RabbitMQ queue setup. |
+| `internal/deployments` | Deployment records, manual/webhook project builds, versioned `deploy.jobs` contract, RabbitMQ queue setup. |
 | `internal/queue` | RabbitMQ exchange/queue/DLQ declaration. |
 | `internal/domain` | Shared entities, interfaces, error sentinels. |
 | `config`, `internal/logger`, `internal/middleware`, `internal/helper` | Config (Viper), structured logging (Zap), CORS/request-ID/request-logger, response envelope helpers. |
@@ -128,35 +130,36 @@ Current server HTTP surface:
 | Package | Responsibility |
 | --- | --- |
 | `internal/worker` | RabbitMQ consumer, deployment job orchestration. |
-| `internal/deployments` | Cloning exact commit SHA, framework detection, Dockerfile templating, Docker build, image tar save. |
+| `internal/deployments` | Exact-SHA checkout, recipe and Dockerfile selection, Buildah build and archive export. |
 | `internal/queue` | RabbitMQ queue/status publisher. |
 | `internal/upload` | Upload image tar to Cloudflare R2 (S3-compatible). |
-| `internal/deployments/contract` | V1 `deploy.jobs` contract mirror (validated against shared schema). |
+| `internal/deployments/contract` | V1/V2 `deploy.jobs` validation and AMQP envelope checks. |
 | `templates/` | Dockerfile templates for detected frameworks. |
 
-Current worker flow: consume `deploy.jobs` (manual ack, prefetch 1) → validate V1 →
-insert/reset its own `deployments` row → publish `building` → clone exact `commit_sha` →
-detect framework/package manager → write Dockerfile from template (or use existing) →
-`docker build` → `docker save` to tar → upload tar to R2 → update its own DB →
-publish status (`failed`/`canceled`; `success` is NOT yet published — see gaps).
-
-> Important: the worker still uses **Docker** for builds, not Buildah, and produces a
-> node-local image tar rather than pushing an OCI image to a registry.
+The worker consumes `deploy.jobs` with manual ack and prefetch 1, validates the
+contract, publishes `building`, and checks out the exact `commit_sha`. It selects
+or generates a Dockerfile for the exact app and builds and exports an image archive
+with Buildah. Static and explicitly selected Dockerfile builds upload the archive to
+R2. Generated dynamic builds finalize without publication. The worker publishes
+`success` after finalization or `canceled` after retries are exhausted. It does not
+start or health-check the app. See the [deployment pipeline](deployment-pipeline.md).
 
 ### 1.4 Data model (server PostgreSQL)
 
 - `users` — OAuth user identity, refresh token.
 - `github_installations` — installation ID, account, `status` (`active`/`suspended`/`uninstalled`), unique per `user_id` and per `installation_id`.
 - `projects` — selected/configured repository, branch, webhook flag, build configuration, scanner result, generation counter.
-- `deployments` — build runs, linked to project/installation, full V1 fields (SHA, ref, trigger, config snapshot, idempotency key).
+- `deployments` — build runs linked to project/installation, with SHA, ref, trigger, configuration snapshot, and idempotency key.
 - `webhook_deliveries` — GitHub delivery ID dedup/audit.
 - `deployment_outbox` — durable outbox for build jobs (claimed/published with RabbitMQ publisher confirms by the running dispatcher; status `pending`/`sent`/`dead`).
 
 ### 1.5 Shared contract
 
-`schemas/deploy-jobs-v1.schema.json` is the single source of truth for the RabbitMQ
-`deploy.jobs` message. Both Go services compile against the same file and validate it
-in conformance tests. V1 is immutable; `deploy.status` is a separate, looser contract.
+The shared schemas are [V1](../schemas/deploy-jobs-v1.schema.json) (immutable) and
+[V2](../schemas/deploy-jobs-v2.schema.json) (adds the Dockerfile flag). Manual and
+webhook jobs use V1 by default, or V2 when the accepted configuration explicitly
+selects the Dockerfile. Upgrade workers before enabling V2 producers.
+`deploy.status` is a separate contract.
 
 ---
 
@@ -223,7 +226,7 @@ sequenceDiagram
     S->>P: Create immutable deployment + outbox row
     S-->>G: Return 2xx after durable acceptance
     O->>P: Claim pending outbox row
-    O->>Q: Publish persistent BuildRequestV1 with confirm
+    O->>Q: Publish persistent versioned build request with confirm
     Q->>W: Deliver job
     W->>W: Validate contract and checkout exact after SHA
     W->>W: Run isolated Buildah build with limits
@@ -267,11 +270,11 @@ sequenceDiagram
   - `20260906000001` — per-project build numbers (`deployments.build_number`,
     `projects.next_build_number`, backfill, partial unique index). Written; runtime
     validation against live PostgreSQL still pending.
-- No new `deploy.jobs` breaking change; V2 would ship alongside V1 for a bounded window.
+- V2 already ships alongside immutable V1 for [explicit Dockerfile selection](worker-http-loop/dockerfile-opt-in.md).
 
 ---
 
-## 3. Completion Status (as of 2026-09-06)
+## 3. Implementation and remaining gaps
 
 ### Done — server
 
@@ -284,25 +287,23 @@ sequenceDiagram
 - **Outbox dispatcher**: the only `deploy.jobs` producer. Poll/claim batches, RabbitMQ publisher confirms, periodic reconciliation of stuck rows, dead-letter outbox state, graceful shutdown on signal; server keeps accepting builds if the broker is down (rows accumulate durably). Tunable via `OUTBOX_POLL_INTERVAL_MS` / `OUTBOX_BATCH_SIZE`.
 - **Durable status consumer**: `deploy.status` consumer with manual ack, `ApplyStatusUpdate` atomic state transitions (legal-transition validation, `ErrNotFound`/illegal-transition → DLQ), generation-aware currentness (`IsCurrentGeneration`), duplicate delivery converges.
 - **Per-project build numbers** (2026-09-06): `deployments.build_number` + `projects.next_build_number`, assigned in-transaction (race-free, rolled back on failure), shared sequence for manual + webhook builds, partial unique index safety net; exposed in all build responses (`build_number`).
-- **V1 contract**: shared JSON schema + Go contract packages in both services, with conformance tests.
+- **V1/V2 contracts**: shared JSON schemas and conformance tests for both versions.
 - **Dead code removal** (2026-09-06): legacy `POST /deploy` path, `CreateDeployment`, `Store`/`StoreProjectBuild` (non-outbox variants), `githubRepoResponse` — the two outbox-backed store functions are the only write paths.
-- **CI**: path-filtered `server`/`worker`/`client` jobs (lint, vet, schema conformance, test, build). All 26 server test packages + 11 worker packages pass (`go build`/`go vet`/`go test` green).
+- **CI**: path-filtered `server`/`worker`/`client` jobs (lint, vet, schema conformance, test, build).
 
 ### Done — worker
 
-- Consumes `deploy.jobs` V1 with strict contract + envelope validation; invalid messages nacked to `deploy.jobs.dlq` (never reinterpreted as the legacy shape).
-- Clones and checks out the exact `commit_sha` (shallow fetch of the SHA, never the moving tip).
-- Framework/package-manager detection (5 Dockerfile templates), `docker build`, `docker save` tar, R2 (S3-compatible) upload.
-- Publishes `building`/`failed`/`canceled` to `deploy.status`; max-retry exhaustion marks canceled + DLQs the message.
+- Validates V1/V2 job bodies and envelopes, preserves the version on retries, and dead-letters invalid jobs.
+- Checks out the exact `commit_sha`, selects the app recipe, and builds and exports with Buildah.
+- Uploads static and explicit Dockerfile archives to R2; publishes `building`, `success`, and `canceled` as described above.
 
 ### In progress / known gaps
 
-- **Worker never publishes `success`** — `uploadAndFinalize` writes the finished state only to the worker's own DB (`zero_devops_build_logs`); the queue parameter is explicitly ignored. The server's `deploy.status` consumer therefore never receives a terminal success and successful builds stay `building` server-side forever. **This is the top worker fix.**
 - **Worker `Insert` resets terminal deployments**: `ON CONFLICT (id) DO UPDATE SET status='pending'` — a redelivered job resurrects a finished build and rebuilds it.
 - **Worker retry policy**: failure path re-publishes a new job copy and acks the original — a crash between the two yields duplicate concurrent builds. Needs single requeue/DLQ semantics.
-- **Worker drops `Configuration`** from the V1 job (approved executable/args/working-dir/scanner policy version never reaches the build); no autoscan suggestion/confirmation flow yet.
-- **Buildah isolation not started** — plain Docker, no CPU/mem/network/secret limits, non-root, or workspace isolation. Blocks enabling untrusted public repos.
-- **No registry**: images are node-local tars on R2; no digest-addressed OCI publication; worker ID/image digest not reported on `deploy.status`.
+- **Build command propagation**: `working_dir` selects the app, but the worker does not run the job's approved executable/args as custom build commands.
+- **Builder isolation**: Buildah is not a sandbox for hostile inputs. See the [planned isolation boundary](buildah-webhook-worker-architecture.md#buildah-in-worker-server).
+- **No registry or runner**: R2 hosts archives for the upload paths only; there is no digest-addressed registry publication or runtime health check.
 - **Migration runtime validation pending**: `20260906000001` (build numbers) and the in-transaction SQL paths are only fake-driver-tested; need live PostgreSQL 17 (Docker unavailable in the current WSL distro).
 - **Real broker/DB failure-recovery tests pending**: commit-then-publish-failure, duplicate job delivery, crash-before-ack, duplicate status delivery, poison → DLQ — all need live RabbitMQ + PostgreSQL.
 - **Client UI (Task 3)**: landing page, app shell, auth guard/session exist; repository picker, project form, manual-build form, and build views are not yet built. API surface above is complete and contract-stable enough to build against.

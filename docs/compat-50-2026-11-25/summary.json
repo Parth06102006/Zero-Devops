@@ -1,0 +1,104 @@
+{
+  "planned": 50,
+  "measured": 50,
+  "images": 32,
+  "dual_passes": 14,
+  "success_rate": 0.28,
+  "outcomes": {
+    "startup-no-listener": 17,
+    "http-pass": 14,
+    "prepare-failed": 7,
+    "build-failed": 11,
+    "http-failed": 1
+  },
+  "metrics": {
+    "Worker prepare/build/export wall s (all measured)": {
+      "n": 50,
+      "min": 0.18183209199924022,
+      "median": 48.15254513300897,
+      "p95": 398.29592925700126,
+      "max": 484.9033420009946,
+      "total": 3806.595166076091
+    },
+    "Build + local archive export s (images)": {
+      "n": 32,
+      "min": 19.072398277,
+      "median": 53.4136296105,
+      "p95": 176.190802052,
+      "max": 484.641426179,
+      "total": 2423.370085232
+    },
+    "Docker archive MiB (images)": {
+      "n": 32,
+      "min": 14.00830078125,
+      "median": 180.98779296875,
+      "p95": 297.517578125,
+      "max": 851.48828125,
+      "total": 5757.5234375
+    },
+    "Build window RX MiB (all measured)": {
+      "n": 50,
+      "min": 0.0,
+      "median": 71.77510452270508,
+      "p95": 480.70166873931885,
+      "max": 594.0121831893921,
+      "total": 6191.329493522644
+    },
+    "Build window TX MiB (all measured)": {
+      "n": 50,
+      "min": 0.0,
+      "median": 0.2731342315673828,
+      "p95": 2.0967302322387695,
+      "max": 3.2875232696533203,
+      "total": 28.820880889892578
+    },
+    "local successful probe total ms": {
+      "n": 14,
+      "min": 2.314,
+      "median": 86.353,
+      "p95": 1642.989,
+      "max": 1642.989,
+      "total": 3210.299
+    },
+    "local successful probe TTFB ms": {
+      "n": 14,
+      "min": 2.28,
+      "median": 86.27250000000001,
+      "p95": 1637.311,
+      "max": 1637.311,
+      "total": 3201.587
+    },
+    "local successful probe response bytes": {
+      "n": 14,
+      "min": 12,
+      "median": 2024.5,
+      "p95": 46649,
+      "max": 46649,
+      "total": 108062
+    },
+    "cross successful probe total ms": {
+      "n": 14,
+      "min": 2.5959999999999996,
+      "median": 7.693,
+      "p95": 22.844,
+      "max": 22.844,
+      "total": 128.807
+    },
+    "cross successful probe TTFB ms": {
+      "n": 14,
+      "min": 2.504,
+      "median": 7.6395,
+      "p95": 20.717,
+      "max": 20.717,
+      "total": 123.713
+    },
+    "cross successful probe response bytes": {
+      "n": 14,
+      "min": 12,
+      "median": 2024.5,
+      "p95": 46649,
+      "max": 46649,
+      "total": 108079
+    }
+  }
+}

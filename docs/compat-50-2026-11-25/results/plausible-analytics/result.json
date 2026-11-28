@@ -1,0 +1,19 @@
+{
+  "name": "plausible-analytics",
+  "repo": "plausible/analytics",
+  "sha": "e0fcbed7fa8d53468eadb41d6a2558d139fb6d75",
+  "group": "new",
+  "started": "2026-11-25T17:54:14.563231+00:00",
+  "success": false,
+  "worker_seconds": 57.632607022009324,
+  "rx_bytes": 192391231,
+  "tx_bytes": 561160,
+  "build_export_seconds": 57.406928899,
+  "context": "/tmp/src",
+  "error": "exit status 1",
+  "framework": "elixir",
+  "manager": "npm",
+  "stage": "image-build",
+  "outcome": "build-failed",
+  "finished": "2026-11-25T17:55:13.958633+00:00"
+}
