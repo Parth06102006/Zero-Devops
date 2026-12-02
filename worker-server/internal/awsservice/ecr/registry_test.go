@@ -13,13 +13,15 @@ import (
 )
 
 type fakeECRAPI struct {
-	region        string
-	repositories  []types.Repository
-	images        []types.ImageDetail
-	authorization []types.AuthorizationData
-	created       *awsecr.CreateRepositoryInput
-	createErr     error
-	describeErr   error
+	region           string
+	repositories     []types.Repository
+	images           []types.ImageDetail
+	authorization    []types.AuthorizationData
+	created          *awsecr.CreateRepositoryInput
+	createErr        error
+	describeErr      error
+	describeImages   int
+	lastImageRequest *awsecr.DescribeImagesInput
 }
 
 func (f *fakeECRAPI) Options() awsecr.Options { return awsecr.Options{Region: f.region} }
@@ -36,7 +38,9 @@ func (f *fakeECRAPI) CreateRepository(_ context.Context, input *awsecr.CreateRep
 func (f *fakeECRAPI) GetAuthorizationToken(context.Context, *awsecr.GetAuthorizationTokenInput, ...func(*awsecr.Options)) (*awsecr.GetAuthorizationTokenOutput, error) {
 	return &awsecr.GetAuthorizationTokenOutput{AuthorizationData: f.authorization}, nil
 }
-func (f *fakeECRAPI) DescribeImages(context.Context, *awsecr.DescribeImagesInput, ...func(*awsecr.Options)) (*awsecr.DescribeImagesOutput, error) {
+func (f *fakeECRAPI) DescribeImages(_ context.Context, input *awsecr.DescribeImagesInput, _ ...func(*awsecr.Options)) (*awsecr.DescribeImagesOutput, error) {
+	f.describeImages++
+	f.lastImageRequest = input
 	return &awsecr.DescribeImagesOutput{ImageDetails: f.images}, nil
 }
 
@@ -65,6 +69,21 @@ func validRegistry(t *testing.T, client *fakeECRAPI) *Registry {
 		t.Fatal(err)
 	}
 	return registry
+}
+
+func TestEmulatorEndpointRequiresExplicitTrustedHostAndRootPath(t *testing.T) {
+	client := &fakeECRAPI{region: "us-east-1"}
+	identity := fakeSTS{account: "123456789012", arn: "arn:aws:sts::123456789012:assumed-role/worker/session"}
+	cfg := validConfig()
+	cfg.EndpointURL = "http://localhost:4566"
+	if _, err := NewWithClients(context.Background(), cfg, client, identity); err == nil {
+		t.Fatal("emulator endpoint silently fell back to the public ECR registry")
+	}
+	cfg.RegistryHost = "localhost:4566"
+	cfg.EndpointURL = "http://localhost:4566/untrusted"
+	if _, err := NewWithClients(context.Background(), cfg, client, identity); err == nil {
+		t.Fatal("emulator endpoint accepted a path that could redirect signed requests")
+	}
 }
 
 func TestEnsureRepositoryCreatesImmutableProjectRepository(t *testing.T) {
@@ -111,6 +130,23 @@ func TestImageDigestChecksExactRepositoryAndTag(t *testing.T) {
 	got, err := registry.ImageDigest(context.Background(), "123456789012.dkr.ecr.us-east-1.amazonaws.com/apps/proj-abc", "deploy-1")
 	if err != nil || got != digest {
 		t.Fatalf("ImageDigest() = %q, %v", got, err)
+	}
+}
+
+func TestImageExistsUsesOnlyTrustedRepositoryAndDigest(t *testing.T) {
+	digest := "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	client := &fakeECRAPI{images: []types.ImageDetail{{RegistryId: aws.String("123456789012"), RepositoryName: aws.String("apps/proj-abc"), ImageDigest: aws.String(digest), ImageStatus: types.ImageStatusActive}}}
+	registry := validRegistry(t, client)
+	uri, err := registry.EnsureRepo(context.Background(), "proj-abc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	found, err := registry.ImageExists(context.Background(), uri, digest)
+	if err != nil || !found || client.describeImages != 1 || aws.ToString(client.lastImageRequest.ImageIds[0].ImageDigest) != digest {
+		t.Fatalf("ImageExists() = %v, %v, request=%+v", found, err, client.lastImageRequest)
+	}
+	if _, err := registry.ImageExists(context.Background(), "evil.example.com/apps/proj-abc", digest); err == nil || client.describeImages != 1 {
+		t.Fatal("ImageExists made an AWS call for a foreign repository")
 	}
 }
 

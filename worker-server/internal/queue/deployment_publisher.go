@@ -28,16 +28,20 @@ type deploymentConfirmer struct {
 }
 
 func (p *deploymentConfirmer) Publish(ctx context.Context, request deploymentqueue.RequestV1) error {
-	if p == nil || p.channel == nil || p.confirms == nil {
-		return errors.New("deployment request publisher is not initialized")
-	}
 	publication, err := deploymentqueue.Publishing(request)
 	if err != nil {
 		return err
 	}
+	return p.PublishMessage(ctx, deploymentRequestQueue, publication)
+}
+
+func (p *deploymentConfirmer) PublishMessage(ctx context.Context, queue string, publication amqp.Publishing) error {
+	if p == nil || p.channel == nil || p.confirms == nil {
+		return errors.New("confirmed RabbitMQ publisher is not initialized")
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if err := p.channel.PublishWithContext(ctx, "", deploymentRequestQueue, true, false, publication); err != nil {
+	if err := p.channel.PublishWithContext(ctx, "", queue, true, false, publication); err != nil {
 		return fmt.Errorf("publish deployment request: %w", err)
 	}
 	select {

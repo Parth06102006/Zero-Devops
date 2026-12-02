@@ -27,15 +27,10 @@ func (m *queueUsecaseMock) PublishBuildRequestV3(_ contract.BuildRequestV3) erro
 func (m *queueUsecaseMock) PublishDeploymentRequest(_ context.Context, _ deploymentqueue.RequestV1) error {
 	return nil
 }
-func (m *queueUsecaseMock) PublishStatusUpdate(_ DeployStatusMessage) error { return nil }
-
-func TestUploadUsecaseInterface(_ *testing.T) {
-	var _ UploadUsecase = (*uploadUsecaseMock)(nil)
+func (m *queueUsecaseMock) ConsumeDeploymentRequests(_ int) (*amqp.Channel, <-chan amqp.Delivery, error) {
+	return nil, nil, nil
 }
-
-type uploadUsecaseMock struct{}
-
-func (m *uploadUsecaseMock) UploadImage(_ string) (string, error) { return "", nil }
+func (m *queueUsecaseMock) PublishStatusUpdate(_ DeployStatusMessage) error { return nil }
 
 func TestWorkerUsecaseInterface(_ *testing.T) {
 	var _ WorkerUsecase = (*workerUsecaseMock)(nil)
@@ -92,18 +87,5 @@ func TestRabbitMQStruct(t *testing.T) {
 	}
 	if rmq.Channel != ch {
 		t.Error("Channel was not stored")
-	}
-}
-
-func TestUploadClientStruct(t *testing.T) {
-	uc := UploadClient{
-		BucketName:    "my-bucket",
-		PublicBaseURL: "https://cdn.example.com",
-	}
-	if uc.BucketName != "my-bucket" {
-		t.Errorf("expected BucketName 'my-bucket', got '%s'", uc.BucketName)
-	}
-	if uc.PublicBaseURL != "https://cdn.example.com" {
-		t.Errorf("expected PublicBaseURL 'https://cdn.example.com', got '%s'", uc.PublicBaseURL)
 	}
 }

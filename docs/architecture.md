@@ -10,8 +10,8 @@ The codebase is split into four top-level workspaces:
 | --- | --- |
 | `client/` | Next.js 15 web UI (landing page + authenticated app shell). |
 | `server/` | Go (Echo) API server — auth, GitHub integration, projects, deployments, queueing. |
-| `worker-server/` | Go build worker — consumes deployment jobs, builds, uploads artifacts. |
-| `schemas/` | Shared `deploy.jobs` V1 and V2 JSON Schemas. |
+| `worker-server/` | Go build/deployment worker — consumes build and release queues, publishes static S3 archives or dynamic ECR images, and deploys verified releases. |
+| `schemas/` | Shared `deploy.jobs` V1, V2, and V3 JSON Schemas. |
 
 The two Go services use clean-architecture-style package layout (`domain`, `usecase`,
 `repository`, `delivery/http`) and share a RabbitMQ build-job bus and a PostgreSQL
@@ -40,7 +40,10 @@ Server (Go/Echo)
 Worker-server (Go)
    |-- PostgreSQL   (worker-side deployment records)
    |-- RabbitMQ     (deploy.jobs consumer / deploy.status publisher)
-   `-- Cloudflare R2 (S3-compatible artifact upload)
+   |-- S3 (immutable artifacts and static site files)
+   |-- ECR (immutable dynamic images)
+   |-- DynamoDB (release snapshots and project locks)
+   `-- AWS deployment APIs (CloudFront / ECS / ALB)
 ```
 
 ```mermaid
@@ -52,8 +55,10 @@ flowchart LR
     API -->|deploy.jobs| MQ[(RabbitMQ)]
     MQ --> Worker[Worker-server\nGo]
     Worker -->|deploy.status| MQ
-    Worker --> WorkerPG[(Worker PostgreSQL)]
-    Worker --> R2[(Cloudflare R2\nimage tar artifacts)]
+    Worker --> WorkerPG[(Worker PostgreSQL\nbuild lifecycle + outbox)]
+    Worker --> S3[(S3\nartifacts + sites)]
+    Worker --> ECR[(ECR\nimmutable images)]
+    Worker --> DDB[(DynamoDB\nrelease state + locks)]
 ```
 
 **Current request flow**
@@ -67,21 +72,28 @@ sequenceDiagram
     participant R as Redis
     participant Q as RabbitMQ
     participant W as Worker
-    participant A as Cloudflare R2
+    participant A as S3 and ECR
+    participant D as Deployment consumer / AWS
 
     C->>S: OAuth, project, or manual-build request
     S->>G: OAuth, installation, repository, commit APIs
     S->>P: Store user, installation, project, deployment
     S->>R: Read/write repository-list cache
-    S->>Q: Outbox dispatcher publishes deploy.jobs V1 or V2
+    S->>Q: Outbox dispatcher publishes deploy.jobs V3 (V1/V2 drain compatibility)
     Q->>W: Consume deployment job
     W->>W: Checkout exact SHA and select recipe or Dockerfile
-    W->>W: Build and export image archive with Buildah
-    opt Static or explicitly selected Dockerfile
-        W->>A: Upload image archive
+    W->>W: Build exact commit with Buildah
+    alt Static recipe
+        W->>A: Publish content-addressed S3 archive
+    else Server/Dockerfile recipe
+        W->>A: Push immutable ECR image; record digest
     end
-    W->>Q: Publish deploy.status
-    Q-->>S: Status message
+    W->>P: Persist artifact reference + deployment outbox atomically
+    W->>Q: Confirm deploy.requests; ack build job
+    Q->>D: Independent deployment consumer
+    D->>A: Verify and activate S3/CloudFront or ECS/ALB release
+    D->>Q: Publish deploying and terminal deploy.status
+    Q-->>S: Apply identity-checked status
     S->>P: Update deployment state
 ```
 
@@ -129,20 +141,23 @@ Current server HTTP surface:
 
 | Package | Responsibility |
 | --- | --- |
-| `internal/worker` | RabbitMQ consumer, deployment job orchestration. |
-| `internal/deployments` | Exact-SHA checkout, recipe and Dockerfile selection, Buildah build and archive export. |
-| `internal/queue` | RabbitMQ queue/status publisher. |
-| `internal/upload` | Upload image tar to Cloudflare R2 (S3-compatible). |
-| `internal/deployments/contract` | V1/V2 `deploy.jobs` validation and AMQP envelope checks. |
+| `internal/worker` | Independent RabbitMQ build and deployment consumers. |
+| `internal/deployments` | Exact-SHA checkout, recipe and Dockerfile selection, Buildah build/export. |
+| `internal/artifacts` | Content-addressed static S3 archives and immutable ECR image publishing. |
+| `internal/awsdeployment` | Deployment coordinator, DynamoDB locks/releases, AWS adapters and rollback. |
+| `internal/deploymentqueue` | Strict versioned build-to-deployment request contract. |
+| `internal/queue` | Build, deployment-request, and confirmed status publishing. |
+| `internal/deployments/contract` | V1/V2/V3 `deploy.jobs` validation and AMQP envelope checks. |
 | `templates/` | Dockerfile templates for detected frameworks. |
 
 The worker consumes `deploy.jobs` with manual ack and prefetch 1, validates the
-contract, publishes `building`, and checks out the exact `commit_sha`. It selects
-or generates a Dockerfile for the exact app and builds and exports an image archive
-with Buildah. Static and explicitly selected Dockerfile builds upload the archive to
-R2. Generated dynamic builds finalize without publication. The worker publishes
-`success` after finalization or `canceled` after retries are exhausted. It does not
-start or health-check the app. See the [deployment pipeline](deployment-pipeline.md).
+contract, publishes `building`, and checks out the exact `commit_sha`. It publishes
+static sites as content-addressed S3 archives and server/Dockerfile builds as
+immutable ECR images. PostgreSQL atomically stores the artifact reference and
+`deploy.requests` outbox before the build delivery is acked. An independent consumer
+serializes each project, deploys via S3/CloudFront or ECS/ALB, verifies the served
+version, handles rollback, and reports `success`, `failed`, `canceled`, or
+`rolled_back`. See the [AWS deployment guide](../worker-server/docs/aws-deployment.md).
 
 ### 1.4 Data model (server PostgreSQL)
 
@@ -155,19 +170,19 @@ start or health-check the app. See the [deployment pipeline](deployment-pipeline
 
 ### 1.5 Shared contract
 
-The shared schemas are [V1](../schemas/deploy-jobs-v1.schema.json) (immutable) and
-[V2](../schemas/deploy-jobs-v2.schema.json) (adds the Dockerfile flag). Manual and
-webhook jobs use V1 by default, or V2 when the accepted configuration explicitly
-selects the Dockerfile. Upgrade workers before enabling V2 producers.
-`deploy.status` is a separate contract.
+The shared schemas are [V1](../schemas/deploy-jobs-v1.schema.json),
+[V2](../schemas/deploy-jobs-v2.schema.json), and [V3](../schemas/deploy-jobs-v3.schema.json).
+V3 adds the transactional build number and permanent lowercase project key. V1/V2
+remain decodable only for the documented drain rollout. The separate strict
+`deploy.requests` contract carries immutable S3 artifact keys or ECR image digests.
 
 ---
 
-## 2. Planned Setup
+## 2. Remaining Target Setup
 
-The target is a reliable, queue-driven build pipeline that accepts webhook-triggered
-and manual builds, builds in an isolated worker, and eventually publishes immutable
-OCI images.
+The queue-driven build and AWS deployment pipeline is implemented in worker-server.
+Remaining target work is production infrastructure/IAM provisioning and stronger
+per-job build isolation; neither is applied by this repository.
 
 ### 2.1 Target runtime
 
@@ -180,10 +195,11 @@ GitHub App webhook
    -> worker claims job
    -> checkout exact commit SHA
    -> resolve explicit command or scanner fallback
-   -> isolated Buildah build (rootless, resource-limited)
-   -> local image + digest (not yet portable)
-   -> publish deploy.status + build logs
-   -> finalize deployment record
+   -> Buildah build + validated static export or dynamic image
+   -> immutable S3 archive or ECR digest
+   -> PostgreSQL artifact/deployment-request outbox
+   -> separate verified AWS deployment stage
+   -> durable deploy.status update
 ```
 
 ```mermaid
@@ -200,7 +216,10 @@ flowchart LR
     Build --> Result[Image digest +\nbounded build logs]
     Result --> Status[Durable deploy.status\nstate transition]
     Status --> State
-    Result --> Registry[(Future OCI registry\npublish by digest)]
+    Result --> S3[(S3 immutable static artifacts)]
+    Result --> ECR[(ECR immutable dynamic images)]
+    Result --> Handoff[Deployment outbox + RabbitMQ request]
+    Handoff --> Release[CloudFront or ECS/ALB release\nwith health/version verification]
     Client[Client UI] -->|authenticated API| State
     Client -->|poll/reconnect| Status
     Redis[(Redis cache)] -. repository pages .-> Ingress
@@ -216,8 +235,9 @@ sequenceDiagram
     participant R as Redis
     participant O as Outbox dispatcher
     participant Q as RabbitMQ
-    participant W as Isolated worker
-    participant I as Future registry
+    participant W as Build worker
+    participant I as S3/ECR artifact stores
+    participant D as Deployment consumer / AWS
     participant C as Client
 
     G->>S: Signed push/install webhook
@@ -229,10 +249,13 @@ sequenceDiagram
     O->>Q: Publish persistent versioned build request with confirm
     Q->>W: Deliver job
     W->>W: Validate contract and checkout exact after SHA
-    W->>W: Run isolated Buildah build with limits
-    W->>P: Persist terminal result and logs/status
-    W->>Q: Acknowledge only after durable outcome
-    W->>I: Future digest-addressed image publish
+    W->>W: Build exact SHA with Buildah
+    W->>I: Publish immutable S3 archive or ECR image digest
+    W->>P: Persist artifact reference and deployment outbox
+    W->>Q: Confirm deploy.requests; ack build job
+    Q->>D: Deliver release request
+    D->>D: Lock project, deploy, verify, or rollback
+    D->>Q: Publish deploying and terminal status
     C->>S: Poll authorized build endpoint
     S-->>C: Current durable build state
 ```
@@ -253,8 +276,7 @@ sequenceDiagram
    configuration_version, trigger)`; worker never builds the moving branch tip.
 6. **Build executor** — Buildah behind a `BuildExecutor` interface, rootless, with
    per-job timeouts, CPU/memory/PID/disk limits, workspace isolation, and cleanup.
-7. **Image/registry abstraction** — `ImageStore`/`ImagePublisher` interface; local
-   Buildah storage first, registry push by digest later.
+7. **Artifact and deployment adapters** — immutable S3 static archives, ECR image digests, and a separate verified deployment stage are implemented; production resources and IAM remain operator-provisioned.
 8. **Client UI** — authenticated app shell, connection screen, cached repository
    picker, project form, manual-build form, build-detail/status views (polling first,
    SSE/WebSocket later).
@@ -287,15 +309,15 @@ sequenceDiagram
 - **Outbox dispatcher**: the only `deploy.jobs` producer. Poll/claim batches, RabbitMQ publisher confirms, periodic reconciliation of stuck rows, dead-letter outbox state, graceful shutdown on signal; server keeps accepting builds if the broker is down (rows accumulate durably). Tunable via `OUTBOX_POLL_INTERVAL_MS` / `OUTBOX_BATCH_SIZE`.
 - **Durable status consumer**: `deploy.status` consumer with manual ack, `ApplyStatusUpdate` atomic state transitions (legal-transition validation, `ErrNotFound`/illegal-transition → DLQ), generation-aware currentness (`IsCurrentGeneration`), duplicate delivery converges.
 - **Per-project build numbers** (2026-09-06): `deployments.build_number` + `projects.next_build_number`, assigned in-transaction (race-free, rolled back on failure), shared sequence for manual + webhook builds, partial unique index safety net; exposed in all build responses (`build_number`).
-- **V1/V2 contracts**: shared JSON schemas and conformance tests for both versions.
+- **V1/V2/V3 contracts**: shared JSON schemas and conformance tests; V3 is emitted by the server after legacy queue drain.
 - **Dead code removal** (2026-09-06): legacy `POST /deploy` path, `CreateDeployment`, `Store`/`StoreProjectBuild` (non-outbox variants), `githubRepoResponse` — the two outbox-backed store functions are the only write paths.
 - **CI**: path-filtered `server`/`worker`/`client` jobs (lint, vet, schema conformance, test, build).
 
 ### Done — worker
 
-- Validates V1/V2 job bodies and envelopes, preserves the version on retries, and dead-letters invalid jobs.
-- Checks out the exact `commit_sha`, selects the app recipe, and builds and exports with Buildah.
-- Uploads static and explicit Dockerfile archives to R2; publishes `building`, `success`, and `canceled` as described above.
+- Validates V1/V2/V3 job bodies and envelopes, preserves the version on retries, and dead-letters invalid jobs.
+- Checks out the exact `commit_sha`, builds with Buildah, and routes static sites to S3 or server/Dockerfile images to ECR.
+- Atomically persists deployment requests before acknowledging builds; deploys and verifies static CloudFront or dynamic ECS/ALB releases with durable state, locks, rollback, and lifecycle statuses.
 
 ### In progress / known gaps
 
@@ -303,9 +325,9 @@ sequenceDiagram
 - **Worker retry policy**: failure path re-publishes a new job copy and acks the original — a crash between the two yields duplicate concurrent builds. Needs single requeue/DLQ semantics.
 - **Build command propagation**: `working_dir` selects the app, but the worker does not run the job's approved executable/args as custom build commands.
 - **Builder isolation**: Buildah is not a sandbox for hostile inputs. See the [planned isolation boundary](buildah-webhook-worker-architecture.md#buildah-in-worker-server).
-- **No registry or runner**: R2 hosts archives for the upload paths only; there is no digest-addressed registry publication or runtime health check.
-- **Migration runtime validation pending**: `20260906000001` (build numbers) and the in-transaction SQL paths are only fake-driver-tested; need live PostgreSQL 17 (Docker unavailable in the current WSL distro).
-- **Real broker/DB failure-recovery tests pending**: commit-then-publish-failure, duplicate job delivery, crash-before-ack, duplicate status delivery, poison → DLQ — all need live RabbitMQ + PostgreSQL.
+- **Production AWS acceptance pending**: this branch configures AWS adapters but does not provision account resources or IAM. LocalStack integration covers S3/DynamoDB only; ECR, CloudFront, ALB, and ECS use fakes because LocalStack Community does not implement them.
+- **Worker migrations/outbox**: the additive worker migration and byte-exact durable outbox were exercised against PostgreSQL 16; server build/status suites use the repository's existing tests.
+- **Real RabbitMQ failure-recovery tests pending**: commit-then-publish-failure, crash-before-ack, confirm/return/NACK, duplicate status delivery, and poison-to-DLQ still need a live broker integration suite.
 - **Client UI (Task 3)**: landing page, app shell, auth guard/session exist; repository picker, project form, manual-build form, and build views are not yet built. API surface above is complete and contract-stable enough to build against.
 - **Legacy remnants**: legacy `/integration/scm/github/...` routes coexist with `/integrations/...`; refresh tokens stored raw (hash before production); `StoreInstallation` is a plain insert (reinstall should upsert); webhook delivery-row insert is a separate statement from the build transaction (acceptable; unique index guarantees at-most-one build).
 

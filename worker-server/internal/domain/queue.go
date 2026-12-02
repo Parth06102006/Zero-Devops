@@ -35,6 +35,9 @@ type DeployJob struct {
 // DeployStatusMessage represents a status update for a deployment.
 type DeployStatusMessage struct {
 	DeploymentID string `json:"deployment_id"`
+	ProjectKey   string `json:"project_key,omitempty"`
+	BuildNumber  int64  `json:"build_number,omitempty"`
+	Generation   int64  `json:"generation,omitempty"`
 	Status       string `json:"status"`
 	OutputURL    string `json:"output_url,omitempty"`
 	ErrorMessage string `json:"error_message,omitempty"`
@@ -50,5 +53,6 @@ type QueueUsecase interface {
 	PublishBuildRequestV2(request contract.BuildRequestV2) error
 	PublishBuildRequestV3(request contract.BuildRequestV3) error
 	PublishDeploymentRequest(ctx context.Context, request deploymentqueue.RequestV1) error
+	ConsumeDeploymentRequests(prefetch int) (*amqp.Channel, <-chan amqp.Delivery, error)
 	PublishStatusUpdate(status DeployStatusMessage) error
 }

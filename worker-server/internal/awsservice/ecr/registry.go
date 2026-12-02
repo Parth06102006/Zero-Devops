@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"Zero_Devops/worker_server/internal/artifacts"
+	deploydomain "Zero_Devops/worker_server/internal/awsdeployment/domain"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/aws/arn"
@@ -70,6 +71,9 @@ func New(ctx context.Context, cfg Config, sdk aws.Config) (*Registry, error) {
 }
 
 func NewWithClients(ctx context.Context, cfg Config, client api, identity identityAPI) (*Registry, error) {
+	if cfg.EndpointURL != "" && strings.TrimSpace(cfg.RegistryHost) == "" {
+		return nil, errors.New("ecr: emulator endpoint requires an explicit registry host")
+	}
 	if client == nil || identity == nil || !accountIDPattern.MatchString(cfg.AccountID) || !regionNamePattern.MatchString(cfg.Region) || !repositoryPrefixPattern.MatchString(cfg.RepositoryPrefix) || len(cfg.RepositoryPrefix) > 200 || client.Options().Region != cfg.Region {
 		return nil, errors.New("ecr: invalid clients, account, region or repository prefix")
 	}
@@ -82,7 +86,7 @@ func NewWithClients(ctx context.Context, cfg Config, client api, identity identi
 	}
 	if cfg.EndpointURL != "" {
 		endpoint, err := url.Parse(cfg.EndpointURL)
-		if err != nil || (endpoint.Scheme != "http" && endpoint.Scheme != "https") || endpoint.Host == "" || endpoint.User != nil || endpoint.RawQuery != "" || endpoint.Fragment != "" {
+		if err != nil || (endpoint.Scheme != "http" && endpoint.Scheme != "https") || endpoint.Host == "" || endpoint.User != nil || (endpoint.Path != "" && endpoint.Path != "/") || endpoint.RawQuery != "" || endpoint.Fragment != "" {
 			return nil, errors.New("ecr: invalid emulator endpoint")
 		}
 	}
@@ -223,6 +227,45 @@ func (r *Registry) ImageDigest(ctx context.Context, repositoryURI, tag string) (
 	return aws.ToString(image.ImageDigest), nil
 }
 
+// EnsureRepo adapts the build-stage registry to the deployment-stage port.
+func (r *Registry) EnsureRepo(ctx context.Context, project string) (string, error) {
+	return r.EnsureRepository(ctx, project)
+}
+
+func (r *Registry) ImageExists(ctx context.Context, repositoryURI, digest string) (bool, error) {
+	if !imageDigestPattern.MatchString(digest) {
+		return false, errors.New("ecr: invalid immutable image digest")
+	}
+	prefix := r.registry + "/" + r.config.RepositoryPrefix + "/"
+	if !strings.HasPrefix(repositoryURI, prefix) {
+		return false, errors.New("ecr: repository URI is outside the trusted namespace")
+	}
+	project := strings.TrimPrefix(repositoryURI, prefix)
+	name, err := r.repositoryName(project)
+	if err != nil || repositoryURI != r.repositoryURI(name) {
+		return false, errors.New("ecr: invalid project repository URI")
+	}
+	out, err := r.client.DescribeImages(ctx, &awsecr.DescribeImagesInput{
+		RegistryId: aws.String(r.config.AccountID), RepositoryName: aws.String(name),
+		ImageIds: []types.ImageIdentifier{{ImageDigest: aws.String(digest)}},
+	})
+	if err != nil {
+		var missing *types.ImageNotFoundException
+		if errors.As(err, &missing) {
+			return false, nil
+		}
+		return false, fmt.Errorf("ecr: describe deployed image: %w", err)
+	}
+	if out == nil || len(out.ImageDetails) != 1 || out.NextToken != nil {
+		return false, errors.New("ecr: unexpected deployed image response")
+	}
+	image := out.ImageDetails[0]
+	if aws.ToString(image.RegistryId) != r.config.AccountID || aws.ToString(image.RepositoryName) != name || aws.ToString(image.ImageDigest) != digest || image.ImageStatus != types.ImageStatusActive {
+		return false, errors.New("ecr: deployed image does not match trusted repository and digest")
+	}
+	return true, nil
+}
+
 func containsString(values []string, want string) bool {
 	for _, value := range values {
 		if value == want {
@@ -233,3 +276,4 @@ func containsString(values []string, want string) bool {
 }
 
 var _ artifacts.ECRRegistry = (*Registry)(nil)
+var _ deploydomain.ImageRegistry = (*Registry)(nil)

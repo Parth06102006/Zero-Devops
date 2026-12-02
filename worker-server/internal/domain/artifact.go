@@ -2,21 +2,7 @@ package domain
 
 import (
 	"context"
-
-	"github.com/aws/aws-sdk-go-v2/service/s3"
 )
-
-// UploadClient holds the S3 client and bucket configuration for artifact uploads.
-type UploadClient struct {
-	S3Client      *s3.Client
-	BucketName    string
-	PublicBaseURL string
-}
-
-// UploadUsecase defines the interface for uploading artifacts.
-type UploadUsecase interface {
-	UploadImage(filePath string) (string, error)
-}
 
 // StaticArtifactPublisher stores a generated static-site archive immutably.
 type StaticArtifactPublisher interface {

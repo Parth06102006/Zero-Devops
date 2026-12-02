@@ -94,6 +94,17 @@ func Publishing(request RequestV1) (amqp.Publishing, error) {
 	}, nil
 }
 
+func ValidateMetadata(request RequestV1, contentType, messageID, correlationID string, headers amqp.Table) error {
+	if contentType != "application/json" || messageID != request.DeploymentID || correlationID != request.DeploymentID || headers == nil {
+		return errors.New("deployment request AMQP metadata does not match body")
+	}
+	version, ok := headers[HeaderVersion].(int32)
+	if !ok || version != VersionV1 {
+		return errors.New("deployment request AMQP schema version is missing or invalid")
+	}
+	return nil
+}
+
 func ParseArtifactKey(key string) (string, string, error) {
 	matches := staticKeyPattern.FindStringSubmatch(strings.TrimSpace(key))
 	if len(matches) != 3 {

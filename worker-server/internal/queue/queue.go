@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"time"
 
 	"Zero_Devops/worker_server/internal/deploymentqueue"
 	"Zero_Devops/worker_server/internal/deployments/contract"
@@ -15,10 +16,11 @@ import (
 )
 
 type queueUsecase struct {
-	queueClient      *domain.RabbitMQ
-	logger           *zap.Logger
-	publisherChannel *amqp.Channel
-	deploymentPub    *deploymentConfirmer
+	queueClient        *domain.RabbitMQ
+	logger             *zap.Logger
+	publisherChannel   *amqp.Channel
+	deploymentConsumer *amqp.Channel
+	deploymentPub      *deploymentConfirmer
 }
 
 // NewQueueUsecase creates a new QueueUsecase with the given logger, connection, and channel.
@@ -44,6 +46,11 @@ func (r *queueUsecase) Close() {
 	if r.publisherChannel != nil {
 		if cerr := r.publisherChannel.Close(); cerr != nil {
 			r.logger.Error("failed to close deployment publisher channel", zap.Error(cerr))
+		}
+	}
+	if r.deploymentConsumer != nil {
+		if cerr := r.deploymentConsumer.Close(); cerr != nil {
+			r.logger.Error("failed to close deployment consumer channel", zap.Error(cerr))
 		}
 	}
 	if cerr := queueClient.Channel.Close(); cerr != nil {
@@ -211,6 +218,28 @@ func (r *queueUsecase) setupDeploymentPublisher() error {
 	return nil
 }
 
+// ConsumeDeploymentRequests creates a channel isolated from the build consumer.
+func (r *queueUsecase) ConsumeDeploymentRequests(prefetch int) (*amqp.Channel, <-chan amqp.Delivery, error) {
+	if prefetch < 1 || prefetch > 20 || r.deploymentConsumer != nil {
+		return nil, nil, errors.New("invalid deployment consumer prefetch or consumer already open")
+	}
+	channel, err := r.queueClient.Conn.Channel()
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := channel.Qos(prefetch, 0, false); err != nil {
+		_ = channel.Close()
+		return nil, nil, err
+	}
+	deliveries, err := channel.Consume(deploymentRequestQueue, "", false, false, false, false, nil)
+	if err != nil {
+		_ = channel.Close()
+		return nil, nil, err
+	}
+	r.deploymentConsumer = channel
+	return channel, deliveries, nil
+}
+
 // PublishDeploymentRequest waits for a RabbitMQ publisher confirm before returning.
 func (r *queueUsecase) PublishDeploymentRequest(ctx context.Context, request deploymentqueue.RequestV1) error {
 	if r.deploymentPub == nil {
@@ -228,15 +257,12 @@ func (r *queueUsecase) PublishStatusUpdate(status domain.DeployStatusMessage) er
 		return err
 	}
 
-	return r.queueClient.Channel.Publish(
-		"",
-		"deploy.status",
-		false,
-		false,
-		amqp.Publishing{
-			ContentType:  "application/json",
-			DeliveryMode: amqp.Persistent,
-			Body:         body,
-		},
-	)
+	if r.deploymentPub == nil {
+		return errors.New("status publisher is not initialized; call SetUpQueues first")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	return r.deploymentPub.PublishMessage(ctx, "deploy.status", amqp.Publishing{
+		ContentType: "application/json", DeliveryMode: amqp.Persistent, Body: body,
+	})
 }

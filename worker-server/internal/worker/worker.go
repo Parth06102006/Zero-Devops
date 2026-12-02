@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 
+	awsdomain "Zero_Devops/worker_server/internal/awsdeployment/domain"
 	"Zero_Devops/worker_server/internal/deploymentqueue"
 	"Zero_Devops/worker_server/internal/deployments"
 	"Zero_Devops/worker_server/internal/deployments/contract"
@@ -19,11 +20,16 @@ import (
 	"go.uber.org/zap"
 )
 
+type deploymentCoordinator interface {
+	DeployWithAdmission(context.Context, deploymentqueue.RequestV1, func() error) (awsdomain.Release, error)
+}
+
 type workerUsecase struct {
 	queueClient        domain.QueueUsecase
 	repo               domain.DeploymentRepository
 	staticPublisher    domain.StaticArtifactPublisher
 	imagePublisher     domain.ImageArtifactPublisher
+	coordinator        deploymentCoordinator
 	credentialProvider domain.CloneCredentialProvider
 }
 
@@ -33,6 +39,7 @@ func NewWorkerUsecase(
 	repo domain.DeploymentRepository,
 	staticPublisher domain.StaticArtifactPublisher,
 	imagePublisher domain.ImageArtifactPublisher,
+	coordinator deploymentCoordinator,
 	credentialProvider domain.CloneCredentialProvider,
 ) domain.WorkerUsecase {
 	return &workerUsecase{
@@ -40,6 +47,7 @@ func NewWorkerUsecase(
 		repo:               repo,
 		staticPublisher:    staticPublisher,
 		imagePublisher:     imagePublisher,
+		coordinator:        coordinator,
 		credentialProvider: credentialProvider,
 	}
 }
@@ -97,8 +105,17 @@ func (w *workerUsecase) StartWorker(baseLogger *zap.Logger) error {
 		return err
 	}
 
+	deploymentChannel, deploymentDeliveries, err := w.queueClient.ConsumeDeploymentRequests(1)
+	if err != nil {
+		return fmt.Errorf("register deployment consumer: %w", err)
+	}
+	if w.coordinator == nil {
+		_ = deploymentChannel.Close()
+		return errors.New("deployment coordinator is not configured")
+	}
 	baseLogger.Info("Worker consumer registered. Listening for 'deploy.jobs' messages on RabbitMQ...")
 	go w.runOutboxDispatcher(baseLogger)
+	go w.runDeploymentConsumer(deploymentDeliveries, baseLogger)
 
 	for msg := range msgs {
 		request, requestV2, requestV3, err := decodeBuildDelivery(msg)

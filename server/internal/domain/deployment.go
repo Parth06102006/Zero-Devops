@@ -19,6 +19,10 @@ const (
 	DeploymentStatusFailed DeploymentStatus = "failed"
 	// DeploymentStatusCanceled indicates a canceled deployment
 	DeploymentStatusCanceled DeploymentStatus = "canceled"
+	// DeploymentStatusDeploying indicates a completed build awaiting/undergoing release.
+	DeploymentStatusDeploying DeploymentStatus = "deploying"
+	// DeploymentStatusRolledBack indicates release verification failed and the prior release was restored.
+	DeploymentStatusRolledBack DeploymentStatus = "rolled_back"
 )
 
 // Deployment represents a deployment record
@@ -141,6 +145,9 @@ type StoreProjectBuildWithOutboxParams struct {
 // ApplyStatusParams is the worker-reported status update to apply atomically.
 type ApplyStatusParams struct {
 	DeploymentID string
+	ProjectKey   string
+	BuildNumber  int64
+	Generation   int64
 	Status       DeploymentStatus
 	OutputURL    string // optional; empty means leave unchanged
 	ErrorMessage string // optional; empty means leave unchanged

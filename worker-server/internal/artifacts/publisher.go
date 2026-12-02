@@ -19,6 +19,7 @@ import (
 
 type putObjectAPI interface {
 	PutObject(context.Context, *s3.PutObjectInput, ...func(*s3.Options)) (*s3.PutObjectOutput, error)
+	HeadObject(context.Context, *s3.HeadObjectInput, ...func(*s3.Options)) (*s3.HeadObjectOutput, error)
 }
 
 // StaticPublisher uploads a content-addressed archive to a private artifact bucket.
@@ -57,10 +58,14 @@ func (p *StaticPublisher) Publish(ctx context.Context, projectKey string, buildN
 	key := "artifacts/" + projectKey + "/sha256-" + digest + ".tar.gz"
 	_, err = p.client.PutObject(ctx, &s3.PutObjectInput{
 		Bucket: aws.String(p.bucket), Key: aws.String(key), Body: file, ContentLength: aws.Int64(info.Size()),
-		ContentType: aws.String("application/gzip"), Metadata: map[string]string{"sha256": digest},
+		ContentType: aws.String("application/gzip"), Metadata: map[string]string{"sha256": digest}, IfNoneMatch: aws.String("*"),
 	})
 	if err != nil {
-		return "", "", fmt.Errorf("upload static artifact: %w", err)
+		existing, headErr := p.client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(p.bucket), Key: aws.String(key)})
+		if headErr == nil && existing != nil && existing.Metadata["sha256"] == digest && aws.ToInt64(existing.ContentLength) == info.Size() {
+			return key, digest, nil
+		}
+		return "", "", fmt.Errorf("upload static artifact: %w", errors.Join(err, headErr))
 	}
 	return key, digest, nil
 }
@@ -140,12 +145,16 @@ func (p *ImagePublisher) Publish(ctx context.Context, projectKey, deploymentID, 
 	}
 	tagHash := sha256.Sum256([]byte(deploymentID))
 	tag := "deploy-" + hex.EncodeToString(tagHash[:])
-	if err := p.runner.Run(ctx, "", "push", "--authfile", authFile, localImageTag, "docker://"+repository+":"+tag); err != nil {
-		return "", fmt.Errorf("push image to ECR: %w", err)
-	}
+	pushErr := p.runner.Run(ctx, "", "push", "--authfile", authFile, localImageTag, "docker://"+repository+":"+tag)
 	digest, err := p.registry.ImageDigest(ctx, repository, tag)
 	if err != nil {
+		if pushErr != nil {
+			return "", errors.Join(fmt.Errorf("push image to ECR: %w", pushErr), fmt.Errorf("resolve ECR image digest: %w", err))
+		}
 		return "", fmt.Errorf("resolve ECR image digest: %w", err)
+	}
+	if pushErr != nil && !imageDigestPattern.MatchString(digest) {
+		return "", fmt.Errorf("push image to ECR: %w", pushErr)
 	}
 	if !imageDigestPattern.MatchString(digest) {
 		return "", errors.New("ECR returned an invalid immutable image digest")

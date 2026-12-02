@@ -1,8 +1,8 @@
 # Zero DevOps Worker Server
 
-Go build worker that consumes V1 and V2 `deploy.jobs` from RabbitMQ, checks out an exact commit SHA, builds images with Buildah, and publishes status updates. Static and explicitly selected Dockerfile builds upload an image archive to Cloudflare R2; generated dynamic builds have no image publication yet.
+Go build-and-deploy worker that consumes versioned `deploy.jobs` from RabbitMQ, builds exact commits with Buildah, publishes immutable static archives to S3 or dynamic images to ECR, then deploys through a separate RabbitMQ stage. The deployment lifecycle persists in the worker database/DynamoDB and reports `deploying` plus a terminal status to the server control plane.
 
-It does not expose an HTTP API. Jobs are produced only by the outbox dispatcher in `server/`. Shared schemas: [V1](../schemas/deploy-jobs-v1.schema.json) and [V2](../schemas/deploy-jobs-v2.schema.json). System overview: [`docs/architecture.md`](../docs/architecture.md). Target Buildah design notes: [`docs/buildah-webhook-worker-architecture.md`](../docs/buildah-webhook-worker-architecture.md).
+It does not expose an HTTP API. Jobs are produced only by the outbox dispatcher in `server/`. Shared schemas: [V1](../schemas/deploy-jobs-v1.schema.json), [V2](../schemas/deploy-jobs-v2.schema.json), and [V3](../schemas/deploy-jobs-v3.schema.json). System overview: [`docs/architecture.md`](../docs/architecture.md). Target Buildah design notes: [`docs/buildah-webhook-worker-architecture.md`](../docs/buildah-webhook-worker-architecture.md).
 
 ## Architecture
 
@@ -10,34 +10,40 @@ It does not expose an HTTP API. Jobs are produced only by the outbox dispatcher 
 | --- | --- |
 | `internal/worker` | RabbitMQ consumer loop (manual ack, prefetch 1), retry / DLQ policy |
 | `internal/deployments` | Clone exact SHA, framework/package-manager detection, Dockerfile templating, Buildah build + archive export |
-| `internal/deployments/contract` | V1/V2 `deploy.jobs` Go types and validation |
-| `internal/queue` | Queue setup, job / status publishing |
-| `internal/upload` | Image-tar upload to Cloudflare R2 (S3-compatible) |
-| `internal/domain` | Shared entities and interfaces |
+| `internal/deployments/contract` | V1/V2/V3 build-job contracts and validation |
+| `internal/artifacts` | Content-addressed S3 archives and immutable ECR image publication |
+| `internal/awsdeployment` | Persisted deployment coordinator, release locking, and static/dynamic AWS deployers |
+| `internal/deploymentqueue` | Versioned build-to-deployment request contract |
+| `internal/queue` | Build/deploy/status queues and publisher confirms |
+| `internal/domain` | Build/deployment entities and repository/publisher interfaces |
 | `templates/` | Dockerfile templates for detected frameworks |
-| `migrations/` | Worker-side `deployments` table (Goose) |
+| `migrations/` | Worker-side deployment lifecycle and durable outbox (Goose) |
 
 ```mermaid
 flowchart LR
     MQ[(RabbitMQ\ndeploy.jobs)] --> Worker[worker-server]
     Worker --> PG[(Worker PostgreSQL)]
     Worker --> Builder[Buildah build]
-    Worker --> R2[(Cloudflare R2)]
+    Worker --> S3[(S3 artifact/site buckets)]
+    Worker --> ECR[(ECR immutable images)]
+    Worker -->|deploy.requests| Deploy[Deployment consumer]
+    Deploy --> AWS[AWS static / ECS deployment]
+    Deploy -->|deploy.status| MQ
     Worker -->|deploy.status| MQ
 ```
 
 ## Current job flow
 
-1. Consume `deploy.jobs` with **manual ack** and **QoS prefetch 1**.
+1. Consume `deploy.jobs` with **manual ack** and **QoS prefetch 1**; V1/V2 remain accepted for draining, while the server emits V3 metadata.
 2. Decode and validate the versioned body and AMQP envelope (`content_type`, `message_id`/`event_id`, `correlation_id`, `x-contract-version`). Invalid messages are **nacked without requeue** → `deploy.jobs.dlq`. Legacy/shallow job shapes are never reinterpreted.
 3. Insert/reset the worker’s own `deployments` row; publish `building` on `deploy.status`.
 4. Shallow-fetch and check out the exact `commit_sha` (never the moving branch tip).
 5. Resolve the exact app directory. By default, detect the framework and package manager and use a template, with a bare Dockerfile as a fallback. An [explicit Dockerfile selection](../docs/worker-http-loop/dockerfile-opt-in.md) instead requires a tracked regular `Dockerfile` at that app root, with no template fallback.
-6. `buildah bud` → `buildah push docker-archive:...` to a local tar. Static and explicitly selected Dockerfile builds upload the tar; generated dynamic builds use the finalization stub.
-7. Update worker DB; publish `success` on completed builds or `canceled` after retry exhaustion. Local attempt failures remain eligible for retry.
-8. Ack on success; on failure, re-publish the same job version and configuration with incremented `retry_count`, or mark canceled and dead-letter the job when `MAX_RETRIES_COUNT` is exceeded.
+6. Static recipes export validated site files and upload an immutable, content-addressed archive to S3. Server recipes and explicit Dockerfile builds publish an image to ECR under an immutable deployment tag and record its digest.
+7. In one PostgreSQL transaction, persist the build artifact reference and deployment request in an outbox. A confirm-aware dispatcher publishes `deploy.requests`; the build delivery is acknowledged only after this durable handoff.
+8. A separate consumer reports confirmed `deploying`, serializes per-project changes, verifies/releases static S3+CloudFront or dynamic ECS+ALB, and reports `success`, `failed`, `rolled_back`, or `canceled`. Re-deliveries are deduplicated from persisted release state.
 
-> Image creation, an R2 upload, and worker `success` do not establish that the app is deployed or serving traffic.
+> `success` is reported only after deployment verification. A build handoff is not deployment success; HTTP health/version checks and persisted release state determine the terminal outcome.
 
 ### Supported templates
 
@@ -53,10 +59,10 @@ flowchart LR
 
 ## Message contract (consumer rules)
 
-- The body version is authoritative: `1` or `2`. V2 requires a `dockerfile` boolean; `true` selects the explicit Dockerfile path. The server emits V1 when opt-in is false or omitted.
+- The body version is authoritative: legacy V1/V2 remain accepted during queue drain; V3 adds a required positive build number and permanent lowercase AWS project key. V2/V3 explicit Dockerfile builds require a runnable container and route to ECR/ECS.
 - Fail closed: malformed JSON, unsupported version, schema failure, or envelope mismatch → DLQ.
-- Retries preserve the version and build configuration and increment `retry_count`. Upgrade workers before enabling V2 producers.
-- See the [Dockerfile opt-in guide](../docs/worker-http-loop/dockerfile-opt-in.md) for versioning and rollout policy.
+- Build retries preserve the job version and configuration while incrementing `retry_count`. Before enabling V3 producers, drain all legacy jobs; do not infer missing release metadata.
+- The deployment request is a separate strict versioned contract; build completion and deployment completion are separate lifecycle stages.
 
 Example body (abbreviated):
 
@@ -141,8 +147,7 @@ The template copies that exact binary rather than searching for an arbitrary
 executable. Paths and symlinks must remain within the checkout; Cargo path
 dependencies must fit inside the chosen context. Native options are repository
 data, not shell commands. Queue command propagation remains a separate concern.
-These changes do not implement image publication, application routing, or
-external health checks. A build or local HTTP smoke pass is not a deployment.
+AWS deployment requires pre-provisioned account resources and per-project CloudFront bindings. Emulator mode supports adapter/unit testing and LocalStack S3/DynamoDB scaffolding; LocalStack does not emulate the complete CloudFront/ALB/ECS release path.
 
 Framework selection checks owning frameworks before their supporting libraries:
 Astro plus Svelte is Astro; plain Svelte configuration does not imply SvelteKit;
@@ -192,7 +197,7 @@ authentication/ref errors fail immediately. Fetches remain shallow and pinned
 to the requested SHA; checkout verifies `HEAD` exactly and never substitutes a
 moving branch. Logs include phase timings without credentials.
 
-Copy `.env.example` → `.env` in `worker-server/`.
+Copy `.env.example` → `.env` in `worker-server/`. The complete AWS configuration is in that file; its LocalStack values use dummy credentials and do not run the full CloudFront/ALB/ECS release path. Production setup: [AWS deployment guide](docs/aws-deployment.md).
 
 ```env
 DATABASE_HOST=localhost
@@ -201,12 +206,15 @@ DATABASE_USER=
 DATABASE_PASS=
 DATABASE_NAME=
 RABBITMQ_CONNECTION_STRING=amqp://guest:guest@localhost:5672/
-CLOUDFLARE_BUCKET_NAME=
-CLOUDFLARE_ACCOUNT_ID=
-CLOUDFLARE_ACCESS_KEY_ID=
-CLOUDFLARE_ACCESS_KEY_SECRET=
-# Optional: public URL base for uploaded artifacts
-# CLOUDFLARE_PUBLIC_BASE_URL=
+AWS_REGION=us-east-1
+AWS_ENDPOINT_URL=http://localstack:4566
+AWS_ACCESS_KEY_ID=test
+AWS_SECRET_ACCESS_KEY=test
+AWS_ACCOUNT_ID=000000000000
+AWS_ARTIFACT_BUCKET=zero-devops-artifacts
+AWS_SITE_BUCKET=zero-devops-sites
+AWS_DYNAMODB_TABLE=zero-devops-releases
+# Production deployments additionally need ECR, ALB/ECS values and CloudFront bindings.
 APP_ENV=development
 # Optional; defaults to 3 when unset / 0
 # MAX_RETRIES_COUNT=3
@@ -236,7 +244,7 @@ make tests
 make lint
 ```
 
-Docker Compose services: `postgres` (worker DB) and `rabbitmq` (shared container name `zero_devops_rabbitmq` with the API server when both compose files are used carefully) — see `docker-compose.yaml`.
+Docker Compose services: `postgres` (worker DB) and `rabbitmq` (shared container name `zero_devops_rabbitmq` with the API server when both compose files are used carefully). An optional `localstack` profile seeds S3 buckets and a DynamoDB table for adapter tests: `docker compose --profile aws-emulator up localstack`.
 
 Binary output: `./tmp/worker-engine` (from `make build`).
 
@@ -250,13 +258,9 @@ go test ./internal/deployments/contract/... -v
 
 ## Known gaps
 
-Aligned with [`docs/architecture.md`](../docs/architecture.md) §3:
+Current implementation limits:
 
-- **Publication is incomplete** — the upload paths store a container-image archive rather than publishing an app; generated dynamic finalization marks success without a registry, runner, or runtime health check.
-- **`Insert` resets terminal rows** — `ON CONFLICT … status='pending'` can resurrect finished builds on redelivery.
-- **Retry path** re-publishes then acks; a crash between those steps can duplicate concurrent builds.
-- **V1 command propagation** — the approved executable/args are not applied. Working directory selects the app; repository-native target options are documented above.
-- **Production build limits** — Buildah has a build timeout, but per-job CPU/memory/network isolation is not implemented by these fixes. The campaign applies limits through its separate test containers.
-- **No OCI registry** — tar on R2 only; no digest reported on status.
-
-Further isolation and registry publication work is sketched in [`docs/buildah-webhook-worker-architecture.md`](../docs/buildah-webhook-worker-architecture.md).
+- **CloudFront, ALB, and ECS resources are not provisioned by this worker**; operations fail closed unless explicit trusted account resources and project bindings are configured.
+- **LocalStack is partial**: this Compose profile seeds S3 and DynamoDB for adapter/integration checks, but does not establish real CloudFront/ALB/ECS acceptance.
+- **Build isolation limits remain**: Buildah has a build timeout, but per-job CPU/memory/network isolation is not implemented here.
+- **Legacy V1/V2 compatibility is temporary**: stop legacy producers and drain their queues before rolling out V3 project metadata.

@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	appmiddleware "Zero_Devops/server/internal/middleware"
@@ -730,9 +731,22 @@ func (m *pgSQLDeploymentRepository) ResetStuckPublishing(ctx context.Context, ol
 	return reset, nil
 }
 
+func statusIdentityMatches(params domain.ApplyStatusParams, deployment domain.Deployment) bool {
+	if params.ProjectKey == "" && params.BuildNumber == 0 && params.Generation == 0 {
+		return true
+	}
+	return params.ProjectKey != "" && params.BuildNumber > 0 && params.Generation > 0 &&
+		params.ProjectKey == strings.ToLower(deployment.ProjectID) && params.BuildNumber == deployment.BuildNumber &&
+		params.Generation == deployment.DesiredRevisionGeneration
+}
+
+func canTransitionDeploymentStatus(current, next domain.DeploymentStatus) bool {
+	return !isTerminalDeploymentStatus(current) || current == next
+}
+
 func isTerminalDeploymentStatus(status domain.DeploymentStatus) bool {
 	switch status {
-	case domain.DeploymentStatusSuccess, domain.DeploymentStatusFailed, domain.DeploymentStatusCanceled:
+	case domain.DeploymentStatusSuccess, domain.DeploymentStatusFailed, domain.DeploymentStatusCanceled, domain.DeploymentStatusRolledBack:
 		return true
 	default:
 		return false
@@ -749,7 +763,9 @@ func (m *pgSQLDeploymentRepository) ApplyStatusUpdate(ctx context.Context, param
 		domain.DeploymentStatusBuilding,
 		domain.DeploymentStatusSuccess,
 		domain.DeploymentStatusFailed,
-		domain.DeploymentStatusCanceled:
+		domain.DeploymentStatusCanceled,
+		domain.DeploymentStatusDeploying,
+		domain.DeploymentStatusRolledBack:
 	default:
 		return nil, domain.ErrInvalidStatus
 	}
@@ -781,12 +797,15 @@ func (m *pgSQLDeploymentRepository) ApplyStatusUpdate(ctx context.Context, param
 		log.Error("failed to load deployment for status update", zap.String("deployment_id", params.DeploymentID), zap.Error(err))
 		return nil, err
 	}
+	if !statusIdentityMatches(params, deploymentRow) {
+		return nil, domain.ErrInvalidStatus
+	}
 
 	// Terminal statuses are immutable: once a deployment is success, failed, or
 	// canceled, only an idempotent update to the same status is accepted. This
 	// stops out-of-order or duplicate worker messages from regressing a finished
 	// deployment (for example success back to building).
-	if isTerminalDeploymentStatus(deploymentRow.Status) && deploymentRow.Status != params.Status {
+	if !canTransitionDeploymentStatus(deploymentRow.Status, params.Status) {
 		log := appmiddleware.LoggerFromContext(ctx)
 		log.Warn("rejected deployment status transition from terminal state",
 			zap.String("deployment_id", params.DeploymentID),

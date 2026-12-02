@@ -71,7 +71,7 @@ func (m *pgSQLDeploymentRepository) CompleteBuildAndQueueDeployment(ctx context.
 		return errors.New("deployment is missing or already has a conflicting artifact")
 	}
 	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO deployment_outbox (deployment_id, payload) VALUES ($1, $2::jsonb)
+		INSERT INTO deployment_outbox (deployment_id, payload) VALUES ($1, $2)
 		ON CONFLICT (deployment_id) DO NOTHING`, deploymentID, payload); err != nil {
 		return fmt.Errorf("insert deployment outbox event: %w", err)
 	}
@@ -105,7 +105,7 @@ func (m *pgSQLDeploymentRepository) ClaimDeploymentOutbox(ctx context.Context, l
 			ORDER BY created_at LIMIT $1 FOR UPDATE SKIP LOCKED
 		)
 		UPDATE deployment_outbox AS o SET
-			lease_token = $2, locked_until = now() + ($3 * interval '1 second'),
+			lease_token = $2, locked_until = now() + make_interval(secs => $3::double precision),
 			attempts = o.attempts + 1, updated_at = now()
 		FROM ready WHERE o.deployment_id = ready.deployment_id
 		RETURNING o.deployment_id, o.payload, o.lease_token, o.attempts`, limit, token, int64(lease.Seconds()))
@@ -148,7 +148,7 @@ func (m *pgSQLDeploymentRepository) ReleaseDeploymentOutbox(ctx context.Context,
 	}
 	result, err := m.Conn.ExecContext(ctx, `
 		UPDATE deployment_outbox SET locked_until = NULL, lease_token = NULL,
-			available_at = now() + ($2 * interval '1 second'), last_error = $1, updated_at = now()
+			available_at = now() + make_interval(secs => $2::double precision), last_error = $1, updated_at = now()
 		WHERE deployment_id = $3 AND lease_token = $4 AND published_at IS NULL`, message, int64(retryAfter.Seconds()), deploymentID, leaseToken)
 	if err != nil {
 		return fmt.Errorf("release deployment outbox lease: %w", err)

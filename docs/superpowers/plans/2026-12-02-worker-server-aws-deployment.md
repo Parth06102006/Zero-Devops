@@ -95,11 +95,11 @@
 
 **Interface:** Deployment service accepts a validated request plus AWS deployment adapters, performs per-project locking, executes static or digest-pinned dynamic deploy, verifies the served build number, rolls back on failure, and returns a terminal status/output URL. Consumer uses bounded independent prefetch and persists/deduplicates outcomes by deployment ID.
 
-- [ ] Add unit tests first for duplicate suppression, project lock scope, stale generation rejection, static/dynamic dispatch, verification failure, rollback, and uncertain recovery.
-- [ ] Port and adapt only the existing AWS-pipeline core/adapters required for static S3/CloudFront, dynamic ECR/ECS/ALB, and DynamoDB locks/releases; add tests for every new adapter operation.
-- [ ] Add configurable AWS endpoint overrides for emulator mode; production mode uses default temporary credentials and requires explicit non-secret platform configuration.
-- [ ] Wire independent deployment consumer and outbox dispatcher; publish `deploying` before work and terminal result only after verified completion.
-- [ ] Run `cd worker-server && go test ./internal/awsdeployment ./internal/awsservice/... ./internal/worker ./cmd/worker-server`.
+- [x] Add tests for duplicate suppression, project lock scope, stale generation rejection, static/dynamic dispatch, verification failure, rollback, and uncertain recovery.
+- [x] Port and adapt only the required AWS-pipeline core/adapters for static S3/CloudFront, dynamic ECR/ECS/ALB, and DynamoDB locks/releases; adapter and coordinator tests pass.
+- [x] Add validated AWS endpoint overrides; production uses default temporary credentials and explicit non-secret platform configuration.
+- [x] Wire independent deployment consumer and outbox dispatcher; confirm `deploying` before work and terminal result after verified completion.
+- [x] Run focused AWS deployment, adapter, worker, and executable tests.
 
 ### Task 5: Extend application status lifecycle
 
@@ -110,9 +110,9 @@
 - Create: server migration to allow `deploying` and `rolled_back`
 - Modify: worker migration/domain/repository for deployment states and artifact metadata
 
-- [ ] Add failing tests for accepted `deploying`/`rolled_back`, legal transitions, immutable terminal states, and stale generations.
-- [ ] Implement monotonic transitions in both PostgreSQL status stores and expose `rolled_back` distinctly from success/failure.
-- [ ] Run `cd server && go test ./internal/deployments/... ./internal/domain` and `cd worker-server && go test ./internal/deployments/... ./internal/domain`.
+- [x] Add tests for accepted `deploying`/`rolled_back`, V3 status identity metadata, partial metadata rejection, and stale-generation application.
+- [x] Extend server status application with deployment/build/generation identity checks and treat `rolled_back` as a distinct terminal state. Server status is stored as `VARCHAR(50)`, so no server enum migration is required; worker PostgreSQL adds `deploying` in its additive migration.
+- [x] Run all server and worker tests plus vet.
 
 ### Task 6: Configure emulator, docs, rollout, and full verification
 
@@ -121,7 +121,7 @@
 - Modify: root schemas and contract compatibility tests
 - Add/modify LocalStack integration tests for S3, ECR, and DynamoDB where available; use fakes for ECS/ALB/CloudFront operations that LocalStack cannot provide.
 
-- [ ] Add isolated LocalStack service/endpoints and dummy test credentials; no real AWS keys or account configuration.
-- [ ] Add tests for object round-trip/digest, ECR tag-to-digest, and DynamoDB lock/release when emulator support is available; tests requiring unavailable services must use existing fake ports.
-- [ ] Document worker-first rollout, V1/V2 drain, V3 server activation, AWS role policy, service configuration, no-R2-fallback behavior, and that live AWS acceptance is pending.
-- [ ] Run `cd worker-server && go test ./...`, `cd server && go test ./...`, `go vet ./...` in each module, and relevant LocalStack integration tests. Record exact skips/failures and inspect `git diff`/`git status` before final report.
+- [x] Add an isolated LocalStack profile, idempotent S3/DynamoDB bootstrap, dummy credentials, and validated endpoint overrides; no real AWS keys/account configuration.
+- [x] Add real LocalStack S3 archive/site round-trip and DynamoDB release/lock tests plus real PostgreSQL migration/outbox lease/payload integration test. ECR tag/digest behavior is tested with fakes because LocalStack Community returns `API for service 'ecr' not yet implemented`; ECS/ALB/CloudFront also use fakes.
+- [x] Document two-stage deployment, V1/V2 drain before V3, scoped temporary role, configuration, no R2 fallback, LocalStack limitations, and pending live AWS acceptance.
+- [x] Run fresh `go test -count=1 ./...` and `go vet ./...` in both modules; LocalStack and PostgreSQL integration tests passed.

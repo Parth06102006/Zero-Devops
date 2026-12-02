@@ -56,6 +56,9 @@ type deploymentUsecase struct {
 // ApplyStatusUpdate.
 type deploymentStatusUpdate struct {
 	DeploymentID string `json:"deployment_id"`
+	ProjectKey   string `json:"project_key"`
+	BuildNumber  int64  `json:"build_number"`
+	Generation   int64  `json:"generation"`
 	Status       string `json:"status"`
 	OutputURL    string `json:"output_url"`
 	ErrorMessage string `json:"error_message"`
@@ -260,8 +263,12 @@ func (d *deploymentUsecase) handleStatusMessage(ctx context.Context, ack statusA
 
 	var update deploymentStatusUpdate
 	err := json.Unmarshal(body, &update)
-	if err == nil && (update.DeploymentID == "" || !isValidWorkerStatus(domain.DeploymentStatus(update.Status))) {
-		err = fmt.Errorf("invalid deployment_id %q or status %q", update.DeploymentID, update.Status)
+	if err == nil {
+		metadataPresent := update.ProjectKey != "" || update.BuildNumber != 0 || update.Generation != 0
+		metadataInvalid := metadataPresent && (update.ProjectKey == "" || update.BuildNumber < 1 || update.Generation < 1)
+		if update.DeploymentID == "" || !isValidWorkerStatus(domain.DeploymentStatus(update.Status)) || metadataInvalid {
+			err = fmt.Errorf("invalid deployment identity metadata or status for %q", update.DeploymentID)
+		}
 	}
 	if err != nil {
 		log.Warn("dead-lettering malformed deploy.status message (poison)", zap.Error(err))
@@ -273,6 +280,9 @@ func (d *deploymentUsecase) handleStatusMessage(ctx context.Context, ack statusA
 
 	params := domain.ApplyStatusParams{
 		DeploymentID: update.DeploymentID,
+		ProjectKey:   update.ProjectKey,
+		BuildNumber:  update.BuildNumber,
+		Generation:   update.Generation,
 		Status:       domain.DeploymentStatus(update.Status),
 		OutputURL:    update.OutputURL,
 		ErrorMessage: update.ErrorMessage,
@@ -345,7 +355,9 @@ func isValidWorkerStatus(status domain.DeploymentStatus) bool {
 		domain.DeploymentStatusBuilding,
 		domain.DeploymentStatusSuccess,
 		domain.DeploymentStatusFailed,
-		domain.DeploymentStatusCanceled:
+		domain.DeploymentStatusCanceled,
+		domain.DeploymentStatusDeploying,
+		domain.DeploymentStatusRolledBack:
 		return true
 	default:
 		return false

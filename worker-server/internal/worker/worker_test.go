@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	awsdomain "Zero_Devops/worker_server/internal/awsdeployment/domain"
 	"Zero_Devops/worker_server/internal/deploymentqueue"
 	"Zero_Devops/worker_server/internal/deployments/contract"
 	"Zero_Devops/worker_server/internal/domain"
@@ -16,6 +17,8 @@ type fakeQueueUsecase struct {
 	channel    *amqp.Channel
 	publishErr error
 	published  []deploymentqueue.RequestV1
+	statuses   []domain.DeployStatusMessage
+	statusErr  error
 }
 
 func (f *fakeQueueUsecase) Close() {
@@ -40,9 +43,30 @@ func (f *fakeQueueUsecase) PublishDeploymentRequest(_ context.Context, request d
 	f.published = append(f.published, request)
 	return f.publishErr
 }
+func (f *fakeQueueUsecase) ConsumeDeploymentRequests(_ int) (*amqp.Channel, <-chan amqp.Delivery, error) {
+	return nil, nil, nil
+}
 
-func (f *fakeQueueUsecase) PublishStatusUpdate(_ domain.DeployStatusMessage) error {
-	return nil
+func (f *fakeQueueUsecase) PublishStatusUpdate(status domain.DeployStatusMessage) error {
+	f.statuses = append(f.statuses, status)
+	return f.statusErr
+}
+
+type fakeCoordinator struct {
+	release         awsdomain.Release
+	err             error
+	admissionCalled bool
+	skipAdmission   bool
+}
+
+func (f *fakeCoordinator) DeployWithAdmission(_ context.Context, _ deploymentqueue.RequestV1, onDeploying func() error) (awsdomain.Release, error) {
+	if onDeploying != nil && !f.skipAdmission {
+		if err := onDeploying(); err != nil {
+			return awsdomain.Release{}, err
+		}
+		f.admissionCalled = true
+	}
+	return f.release, f.err
 }
 
 type fakeCredentialProvider struct{}
@@ -114,9 +138,10 @@ func TestNewWorkerUsecaseStoresDependencies(t *testing.T) {
 	repo := &fakeDeploymentRepo{}
 	staticPublisher := &fakeStaticPublisher{}
 	imagePublisher := &fakeImagePublisher{}
+	coordinator := &fakeCoordinator{}
 	credentials := &fakeCredentialProvider{}
 
-	usecase := NewWorkerUsecase(queueClient, repo, staticPublisher, imagePublisher, credentials)
+	usecase := NewWorkerUsecase(queueClient, repo, staticPublisher, imagePublisher, coordinator, credentials)
 
 	workerClient, ok := usecase.(*workerUsecase)
 	if !ok {
@@ -130,6 +155,9 @@ func TestNewWorkerUsecaseStoresDependencies(t *testing.T) {
 	}
 	if workerClient.staticPublisher != staticPublisher || workerClient.imagePublisher != imagePublisher {
 		t.Fatal("artifact publisher dependencies were not stored")
+	}
+	if workerClient.coordinator != coordinator {
+		t.Fatal("deployment coordinator dependency was not stored")
 	}
 	if workerClient.credentialProvider != credentials {
 		t.Fatal("credential dependency was not stored")

@@ -79,6 +79,19 @@ func TestDecodeV1RejectsUnknownFieldsAndWrongVersion(t *testing.T) {
 	}
 }
 
+func TestValidateMetadataRejectsMismatchedQueueEnvelope(t *testing.T) {
+	request := validStaticRequest()
+	if err := ValidateMetadata(request, "application/json", request.DeploymentID, request.DeploymentID, amqp.Table{HeaderVersion: int32(VersionV1)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidateMetadata(request, "application/json", "different", request.DeploymentID, amqp.Table{HeaderVersion: int32(VersionV1)}); err == nil {
+		t.Fatal("ValidateMetadata accepted a mismatched message ID")
+	}
+	if err := ValidateMetadata(request, "text/plain", request.DeploymentID, request.DeploymentID, amqp.Table{HeaderVersion: int32(VersionV1)}); err == nil {
+		t.Fatal("ValidateMetadata accepted an invalid content type")
+	}
+}
+
 func TestPublishingV1UsesPersistentEnvelopeAndStableIdentity(t *testing.T) {
 	request := validStaticRequest()
 	publication, err := Publishing(request)

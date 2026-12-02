@@ -27,7 +27,7 @@ ALTER TABLE deployments
 
 CREATE TABLE deployment_outbox (
     deployment_id UUID PRIMARY KEY REFERENCES deployments(id) ON DELETE CASCADE,
-    payload       JSONB NOT NULL,
+    payload       BYTEA NOT NULL,
     attempts      INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),
     available_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
     locked_until  TIMESTAMPTZ,

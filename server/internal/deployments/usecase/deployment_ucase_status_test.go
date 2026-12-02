@@ -84,6 +84,31 @@ func TestHandleStatusMessage_AcksAfterDurableApply(t *testing.T) {
 	}
 }
 
+func TestHandleStatusMessageAppliesV3IdentityMetadata(t *testing.T) {
+	var got domain.ApplyStatusParams
+	h := newStatusTestHarness(func(_ context.Context, params domain.ApplyStatusParams) (*domain.ApplyStatusResult, error) {
+		got = params
+		return &domain.ApplyStatusResult{IsCurrentGeneration: true}, nil
+	})
+	body := []byte(`{"deployment_id":"dep-1","project_key":"12345678-abcd-4def-8000-000000000001","build_number":17,"generation":4,"status":"deploying"}`)
+	h.uc.handleStatusMessage(context.Background(), h.ack, body)
+	if h.ack.acks != 1 || got.ProjectKey != "12345678-abcd-4def-8000-000000000001" || got.BuildNumber != 17 || got.Generation != 4 || got.Status != domain.DeploymentStatusDeploying {
+		t.Fatalf("V3 status metadata not applied: ack=%d params=%+v", h.ack.acks, got)
+	}
+}
+
+func TestHandleStatusMessageRejectsPartialV3IdentityMetadata(t *testing.T) {
+	h := newStatusTestHarness(func(context.Context, domain.ApplyStatusParams) (*domain.ApplyStatusResult, error) {
+		t.Fatal("repository called for partial V3 metadata")
+		return nil, nil
+	})
+	body := []byte(`{"deployment_id":"dep-1","project_key":"12345678-abcd-4def-8000-000000000001","status":"deploying"}`)
+	h.uc.handleStatusMessage(context.Background(), h.ack, body)
+	if h.ack.nacks != 1 || h.ack.requeued {
+		t.Fatalf("partial V3 metadata should be dead-lettered: %+v", h.ack)
+	}
+}
+
 func TestHandleStatusMessage_SupersededGenerationStillAcks(t *testing.T) {
 	h := newStatusTestHarness(func(_ context.Context, _ domain.ApplyStatusParams) (*domain.ApplyStatusResult, error) {
 		// Applied durably but an older generation: not an error.
@@ -267,6 +292,8 @@ func TestIsValidWorkerStatus(t *testing.T) {
 		domain.DeploymentStatusSuccess,
 		domain.DeploymentStatusFailed,
 		domain.DeploymentStatusCanceled,
+		domain.DeploymentStatusDeploying,
+		domain.DeploymentStatusRolledBack,
 	}
 	for _, status := range valid {
 		if !isValidWorkerStatus(status) {
