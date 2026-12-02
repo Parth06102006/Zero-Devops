@@ -37,6 +37,32 @@ func TestSchemaCompiles(t *testing.T) {
 	compileSchema(t)
 }
 
+func TestProjectBuildOutboxPayloadConformsToV3(t *testing.T) {
+	v3, err := jsonschema.Compile("../../../../schemas/deploy-jobs-v3.schema.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(filepath.Join(fixturesRel, "valid-manual.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := contract.DecodeV1(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	version, body, err := contract.EncodeOutboxV3(req, true, 8)
+	if err != nil || version != contract.VersionV3 {
+		t.Fatalf("outbox version %d: %v", version, err)
+	}
+	var doc any
+	if err := json.Unmarshal(body, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if err := v3.Validate(doc); err != nil {
+		t.Fatalf("V3 payload rejected by shared schema: %v", err)
+	}
+}
+
 func TestOptedInOutboxPayloadConformsToV2(t *testing.T) {
 	v2, err := jsonschema.Compile("../../../../schemas/deploy-jobs-v2.schema.json")
 	if err != nil {

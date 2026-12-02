@@ -162,6 +162,15 @@ func (r *queueUsecase) PublishBuildRequestV2(request contract.BuildRequestV2) er
 	return r.queueClient.Channel.Publish("", "deploy.jobs", false, false, publishing)
 }
 
+// PublishBuildRequestV3 preserves deployment metadata across worker retries.
+func (r *queueUsecase) PublishBuildRequestV3(request contract.BuildRequestV3) error {
+	publishing, err := contract.PublishingV3(request)
+	if err != nil {
+		return err
+	}
+	return r.queueClient.Channel.Publish("", "deploy.jobs", false, false, publishing)
+}
+
 // PublishStatusUpdate publishes a deployment status message to the queue.
 func (r *queueUsecase) PublishStatusUpdate(status domain.DeployStatusMessage) error {
 	body, err := json.Marshal(status)

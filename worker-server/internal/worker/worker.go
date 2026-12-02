@@ -39,25 +39,32 @@ func NewWorkerUsecase(
 	}
 }
 
-func decodeBuildDelivery(msg amqp.Delivery) (contract.BuildRequestV1, contract.BuildRequestV2, error) {
+func decodeBuildDelivery(msg amqp.Delivery) (contract.BuildRequestV1, contract.BuildRequestV2, contract.BuildRequestV3, error) {
 	var version struct {
 		Version int `json:"version"`
 	}
 	if err := json.Unmarshal(msg.Body, &version); err != nil {
-		return contract.BuildRequestV1{}, contract.BuildRequestV2{}, err
+		return contract.BuildRequestV1{}, contract.BuildRequestV2{}, contract.BuildRequestV3{}, err
+	}
+	if version.Version == contract.VersionV3 {
+		request, err := contract.DecodeV3(msg.Body)
+		if err == nil {
+			err = contract.ValidateMetadataV3(request, msg.ContentType, msg.MessageId, msg.CorrelationId, msg.Headers)
+		}
+		return request.BuildRequestV1, contract.BuildRequestV2{}, request, err
 	}
 	if version.Version == contract.VersionV2 {
 		request, err := contract.DecodeV2(msg.Body)
 		if err == nil {
 			err = contract.ValidateMetadataV2(request, msg.ContentType, msg.MessageId, msg.CorrelationId, msg.Headers)
 		}
-		return request.BuildRequestV1, request, err
+		return request.BuildRequestV1, request, contract.BuildRequestV3{}, err
 	}
 	request, err := contract.DecodeV1(msg.Body)
 	if err == nil {
 		err = contract.ValidateMetadata(request, msg.ContentType, msg.MessageId, msg.CorrelationId, msg.Headers)
 	}
-	return request, contract.BuildRequestV2{}, err
+	return request, contract.BuildRequestV2{}, contract.BuildRequestV3{}, err
 }
 
 // StartWorker starts consuming deploy jobs from RabbitMQ and processing them.
@@ -88,7 +95,7 @@ func (w *workerUsecase) StartWorker(baseLogger *zap.Logger) error {
 	baseLogger.Info("Worker consumer registered. Listening for 'deploy.jobs' messages on RabbitMQ...")
 
 	for msg := range msgs {
-		request, requestV2, err := decodeBuildDelivery(msg)
+		request, requestV2, requestV3, err := decodeBuildDelivery(msg)
 		if err != nil {
 			// requeue=false invokes the established deploy.jobs DLQ policy. Never
 			// interpret malformed/legacy requests as the former job shape.
@@ -99,13 +106,18 @@ func (w *workerUsecase) StartWorker(baseLogger *zap.Logger) error {
 			continue
 		}
 		job := domain.DeployJob{
-			DeploymentID: request.DeploymentID,
-			CloneURL:     request.CloneURL,
-			CommitSHA:    request.CommitSHA,
-			RetryCount:   request.RetryCount,
-			RequestID:    request.CorrelationID,
-			WorkingDir:   request.Configuration.WorkingDir,
-			Dockerfile:   requestV2.Dockerfile != nil && *requestV2.Dockerfile,
+			DeploymentID:    request.DeploymentID,
+			ContractVersion: request.Version,
+			ProjectID:       request.ProjectID,
+			Generation:      request.Generation,
+			BuildNumber:     requestV3.BuildNumber,
+			AWSProjectKey:   requestV3.AWSProjectKey,
+			CloneURL:        request.CloneURL,
+			CommitSHA:       request.CommitSHA,
+			RetryCount:      request.RetryCount,
+			RequestID:       request.CorrelationID,
+			WorkingDir:      request.Configuration.WorkingDir,
+			Dockerfile:      requestV2.Dockerfile != nil && *requestV2.Dockerfile || requestV3.Dockerfile != nil && *requestV3.Dockerfile,
 		}
 
 		logger := baseLogger.With(zap.String("request_id", job.RequestID))
@@ -148,10 +160,14 @@ func (w *workerUsecase) StartWorker(baseLogger *zap.Logger) error {
 			} else {
 				// Keep the accepted wire version and build selection on retries.
 				var publishErr error
-				if request.Version == contract.VersionV2 {
+				switch request.Version {
+				case contract.VersionV3:
+					requestV3.RetryCount = request.RetryCount
+					publishErr = w.queueClient.PublishBuildRequestV3(requestV3)
+				case contract.VersionV2:
 					requestV2.RetryCount = request.RetryCount
 					publishErr = w.queueClient.PublishBuildRequestV2(requestV2)
-				} else {
+				default:
 					publishErr = w.queueClient.PublishBuildRequest(request)
 				}
 				if publishErr != nil {

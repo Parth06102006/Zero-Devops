@@ -225,7 +225,7 @@ func (m *pgSQLDeploymentRepository) StoreWebhookBuildWithOutbox(ctx context.Cont
 			ScannerPolicyVersion: params.ConfigurationSnapshot.ScannerPolicyVersion,
 		},
 	}
-	version, payload, err := contract.EncodeOutbox(job, params.ConfigurationSnapshot.Dockerfile)
+	version, payload, err := contract.EncodeOutboxV3(job, params.ConfigurationSnapshot.Dockerfile, deployment.BuildNumber)
 	if err != nil {
 		return nil, fmt.Errorf("encode deploy.jobs outbox payload: %w", err)
 	}
@@ -465,7 +465,7 @@ func (m *pgSQLDeploymentRepository) StoreProjectBuildWithOutbox(
 			ScannerPolicyVersion: d.ConfigurationSnapshot.ScannerPolicyVersion,
 		},
 	}
-	version, payload, err := contract.EncodeOutbox(job, d.ConfigurationSnapshot.Dockerfile)
+	version, payload, err := contract.EncodeOutboxV3(job, d.ConfigurationSnapshot.Dockerfile, d.BuildNumber)
 	if err != nil {
 		return nil, fmt.Errorf("encode deploy.jobs outbox payload: %w", err)
 	}

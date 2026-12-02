@@ -21,6 +21,7 @@ func (m *queueUsecaseMock) SetUpQueues() error                                  
 func (m *queueUsecaseMock) PublishJob(_ DeployJob) error                          { return nil }
 func (m *queueUsecaseMock) PublishBuildRequest(_ contract.BuildRequestV1) error   { return nil }
 func (m *queueUsecaseMock) PublishBuildRequestV2(_ contract.BuildRequestV2) error { return nil }
+func (m *queueUsecaseMock) PublishBuildRequestV3(_ contract.BuildRequestV3) error { return nil }
 func (m *queueUsecaseMock) PublishStatusUpdate(_ DeployStatusMessage) error       { return nil }
 
 func TestUploadUsecaseInterface(_ *testing.T) {

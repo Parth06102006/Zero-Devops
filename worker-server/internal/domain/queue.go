@@ -15,13 +15,18 @@ type RabbitMQ struct {
 
 // DeployJob represents a deployment job to be processed by the worker.
 type DeployJob struct {
-	DeploymentID string `json:"deployment_id"`
-	CloneURL     string `json:"clone_url"`
-	CommitSHA    string `json:"commit_sha"`
-	RetryCount   int    `json:"retry_count"`
-	RequestID    string `json:"request_id"`
-	WorkingDir   string `json:"working_dir,omitempty"`
-	Dockerfile   bool   `json:"dockerfile,omitempty"`
+	DeploymentID    string `json:"deployment_id"`
+	ContractVersion int    `json:"contract_version,omitempty"`
+	ProjectID       string `json:"project_id,omitempty"`
+	AWSProjectKey   string `json:"aws_project_key,omitempty"`
+	BuildNumber     int64  `json:"build_number,omitempty"`
+	Generation      int64  `json:"generation,omitempty"`
+	CloneURL        string `json:"clone_url"`
+	CommitSHA       string `json:"commit_sha"`
+	RetryCount      int    `json:"retry_count"`
+	RequestID       string `json:"request_id"`
+	WorkingDir      string `json:"working_dir,omitempty"`
+	Dockerfile      bool   `json:"dockerfile,omitempty"`
 }
 
 // DeployStatusMessage represents a status update for a deployment.
@@ -40,5 +45,6 @@ type QueueUsecase interface {
 	PublishJob(job DeployJob) error
 	PublishBuildRequest(request contract.BuildRequestV1) error
 	PublishBuildRequestV2(request contract.BuildRequestV2) error
+	PublishBuildRequestV3(request contract.BuildRequestV3) error
 	PublishStatusUpdate(status DeployStatusMessage) error
 }

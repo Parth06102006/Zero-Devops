@@ -31,6 +31,7 @@ func (f *fakeQueueUsecase) PublishJob(_ domain.DeployJob) error {
 
 func (f *fakeQueueUsecase) PublishBuildRequest(_ contract.BuildRequestV1) error   { return nil }
 func (f *fakeQueueUsecase) PublishBuildRequestV2(_ contract.BuildRequestV2) error { return nil }
+func (f *fakeQueueUsecase) PublishBuildRequestV3(_ contract.BuildRequestV3) error { return nil }
 
 func (f *fakeQueueUsecase) PublishStatusUpdate(_ domain.DeployStatusMessage) error {
 	return nil
