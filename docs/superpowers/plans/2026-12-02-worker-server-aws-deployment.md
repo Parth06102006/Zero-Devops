@@ -78,11 +78,11 @@
 
 **Interface:** Versioned deployment request fields: deployment ID, lower-case project key, build number, generation, `static|dynamic`, and exactly one artifact key or image digest. Repository `CompleteBuildAndQueueDeployment` persists artifact metadata and outbox row atomically; `ClaimDeploymentOutbox`, `MarkDeploymentOutboxSent`, and retry update provide dispatch operations.
 
-- [ ] Add contract tests for valid static/dynamic requests, contradictory/missing artifact references, unknown fields, and invalid identifiers; run red.
-- [ ] Add repository/outbox tests for atomic completion and restart/retry states; run red.
-- [ ] Add durable request and DLQ queue declarations plus publisher-confirm dispatch; write tests for confirm and publish failure behavior.
-- [ ] Persist the outbox row before acking deploy.jobs; acknowledge only once artifact metadata and outbox are committed.
-- [ ] Run `cd worker-server && go test ./internal/deploymentqueue ./internal/queue ./internal/deployments/repository/pgsql ./internal/worker`.
+- [x] Add contract tests for valid static/dynamic requests, contradictory/missing artifact references, unknown fields, and invalid identifiers; run red.
+- [x] Add repository/outbox tests for atomic completion and restart/retry states; run red.
+- [x] Add durable request and DLQ queue declarations plus publisher-confirm dispatch; write tests for confirm, nack, unroutable return, and publish failure behavior.
+- [x] Persist the outbox row before acking deploy.jobs; acknowledge only once artifact metadata and outbox are committed.
+- [x] Run `cd worker-server && go test ./internal/deploymentqueue ./internal/queue ./internal/deployments/repository/pgsql ./internal/worker`.
 
 ### Task 4: Add deployment consumer and AWS deployment core
 

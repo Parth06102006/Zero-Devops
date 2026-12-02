@@ -1,8 +1,10 @@
 package domain
 
 import (
+	"context"
 	"testing"
 
+	"Zero_Devops/worker_server/internal/deploymentqueue"
 	"Zero_Devops/worker_server/internal/deployments/contract"
 
 	amqp "github.com/rabbitmq/amqp091-go"
@@ -22,7 +24,10 @@ func (m *queueUsecaseMock) PublishJob(_ DeployJob) error                        
 func (m *queueUsecaseMock) PublishBuildRequest(_ contract.BuildRequestV1) error   { return nil }
 func (m *queueUsecaseMock) PublishBuildRequestV2(_ contract.BuildRequestV2) error { return nil }
 func (m *queueUsecaseMock) PublishBuildRequestV3(_ contract.BuildRequestV3) error { return nil }
-func (m *queueUsecaseMock) PublishStatusUpdate(_ DeployStatusMessage) error       { return nil }
+func (m *queueUsecaseMock) PublishDeploymentRequest(_ context.Context, _ deploymentqueue.RequestV1) error {
+	return nil
+}
+func (m *queueUsecaseMock) PublishStatusUpdate(_ DeployStatusMessage) error { return nil }
 
 func TestUploadUsecaseInterface(_ *testing.T) {
 	var _ UploadUsecase = (*uploadUsecaseMock)(nil)

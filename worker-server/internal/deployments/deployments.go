@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"Zero_Devops/worker_server/internal/deployments/contract"
 	"Zero_Devops/worker_server/internal/domain"
 
 	"go.uber.org/zap"
@@ -541,14 +542,6 @@ func buildImageWithContext(ctx context.Context, appDir, contextDir, imageTag str
 	return captured.String(), err
 }
 
-func saveImageTar(ctx context.Context, imageTag, tarPath string) error {
-	//nolint:gosec // imageTag/tarPath are constructed internally
-	cmd := exec.CommandContext(ctx, "buildah", "push", imageTag, "docker-archive:"+tarPath)
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
-	return cmd.Run()
-}
-
 // markFailed records the attempt locally and returns an error, but deliberately
 // does NOT broadcast "failed" to the server — "failed" is terminal server-side,
 // and this fires on attempts the worker loop is about to retry. worker.go is the
@@ -653,22 +646,12 @@ func validateSelectedDockerfile(repoDir, appDir string) error {
 	return nil
 }
 
-// buildAndSaveImage returns captured build output so callers can classify failures.
-func buildAndSaveImage(
+// buildImageForDeployment returns captured build output so callers can classify failures.
+func buildImageForDeployment(
 	ctx context.Context, job domain.DeployJob, appDir, contextDir, imageTag string, node bool, logger *zap.Logger,
-) (tarPath, buildOutput string, err error) {
+) (string, error) {
 	logger.Info("building image with buildah", zap.String("deployment_id", job.DeploymentID), zap.String("image_tag", imageTag))
-	buildOutput, err = buildImageWithContext(ctx, appDir, contextDir, imageTag, node)
-	if err != nil {
-		return "", buildOutput, err
-	}
-
-	tarPath = filepath.Join(appDir, fmt.Sprintf("%s.tar", job.DeploymentID))
-	logger.Info("saving image tar", zap.String("deployment_id", job.DeploymentID), zap.String("tar_path", tarPath))
-	if err := saveImageTar(ctx, imageTag, tarPath); err != nil {
-		return "", buildOutput, err
-	}
-	return tarPath, buildOutput, nil
+	return buildImageWithContext(ctx, appDir, contextDir, imageTag, node)
 }
 
 // truncate bounds s to n runes for embedding in log fields and stored error messages.
@@ -682,68 +665,25 @@ func truncate(s string, n int) string {
 // retryAsDynamic handles an SSR-mismatch build failure by retrying once through the
 // generic dynamic Node path — only when a "start" script proves a server entrypoint
 // actually exists, never a blind guess.
-func retryAsDynamic(ctx context.Context, appDir, contextDir, pm string, job domain.DeployJob, imageTag string, logger *zap.Logger) (string, error) {
+func retryAsDynamic(ctx context.Context, appDir, contextDir, pm string, job domain.DeployJob, imageTag string, logger *zap.Logger) error {
 	pkg, err := readPackageJSON(appDir)
 	if err != nil || pkg == nil || !hasStartScript(pkg) {
-		return "", errors.New(`no runnable server entrypoint found (no "start" script in package.json) — set deployment_type manually in project settings`)
+		return errors.New(`no runnable server entrypoint found (no "start" script in package.json) — set deployment_type manually in project settings`)
 	}
 
 	logger.Info("SSR mismatch: retrying once via generic dynamic path",
 		zap.String("deployment_id", job.DeploymentID))
 
 	if err := writeAppDockerfile(appDir, contextDir, nodeBuilder, pm); err != nil {
-		return "", fmt.Errorf("writing dynamic fallback Dockerfile: %w", err)
+		return fmt.Errorf("writing dynamic fallback Dockerfile: %w", err)
 	}
 
 	output, err := buildImageWithContext(ctx, appDir, contextDir, imageTag, true)
 	if err != nil {
-		return "", fmt.Errorf("dynamic fallback build also failed: %w (output: %s)", err, truncate(output, maxCapturedOutputInError))
+		return fmt.Errorf("dynamic fallback build also failed: %w (output: %s)", err, truncate(output, maxCapturedOutputInError))
 	}
 
-	tarPath := filepath.Join(appDir, fmt.Sprintf("%s.tar", job.DeploymentID))
-	if err := saveImageTar(ctx, imageTag, tarPath); err != nil {
-		return "", fmt.Errorf("saving dynamic fallback image tar: %w", err)
-	}
-	return tarPath, nil
-}
-
-// uploadAndFinalize is the static-build finalize path: uploads the tar to R2 and
-// broadcasts success with the real output URL.
-func uploadAndFinalize(
-	ctx context.Context, repo domain.DeploymentRepository, job domain.DeployJob,
-	artifactUploader domain.UploadUsecase, queueUsecase domain.QueueUsecase,
-	tarPath string, logger *zap.Logger,
-) error {
-	logger.Info("uploading image tar", zap.String("deployment_id", job.DeploymentID))
-	outputURL, err := artifactUploader.UploadImage(tarPath)
-	if err != nil {
-		return err
-	}
-
-	if err := repo.UpdateOutputURL(ctx, job.DeploymentID, outputURL); err != nil {
-		return err
-	}
-
-	logger.Info("marking as finished", zap.String("deployment_id", job.DeploymentID))
-	if err := repo.MarkFinished(ctx, job.DeploymentID, outputURL); err != nil {
-		return err
-	}
-
-	return publishStatusUpdate(queueUsecase, job.DeploymentID, "success", outputURL, "")
-}
-
-// finalizeDynamicStub is the dynamic-build finalize path — no registry/runner
-// exists yet to push a dynamic image to, so this marks the deployment successful
-// without uploading anywhere. Placeholder until that upload path is built.
-func finalizeDynamicStub(
-	ctx context.Context, repo domain.DeploymentRepository, job domain.DeployJob,
-	queueUsecase domain.QueueUsecase, logger *zap.Logger,
-) error {
-	logger.Info("dynamic build finished (stub finalize, no upload yet)", zap.String("deployment_id", job.DeploymentID))
-	if err := repo.MarkFinished(ctx, job.DeploymentID, ""); err != nil {
-		return err
-	}
-	return publishStatusUpdate(queueUsecase, job.DeploymentID, "success", "", "")
+	return nil
 }
 
 func buildArtifactType(builder *Builder, dockerfile bool) domain.BuildArtifactType {
@@ -753,67 +693,94 @@ func buildArtifactType(builder *Builder, dockerfile bool) domain.BuildArtifactTy
 	return domain.BuildArtifactDynamic
 }
 
-// ProcessDeployment processes a deployment job end-to-end: preparing, cloning, building, and publishing an immutable artifact.
+// ProcessDeployment builds and publishes an immutable artifact. The caller must
+// persist the returned reference to the deployment outbox before acknowledging the job.
 func ProcessDeployment(
 	ctx context.Context, repo domain.DeploymentRepository, job domain.DeployJob, credential domain.CloneCredential,
-	artifactUploader domain.UploadUsecase, queueUsecase domain.QueueUsecase,
+	staticPublisher domain.StaticArtifactPublisher, imagePublisher domain.ImageArtifactPublisher, queueUsecase domain.QueueUsecase,
 	retryCount int, logger *zap.Logger,
-) error {
+) (*domain.BuildArtifact, error) {
+	if job.ContractVersion != contract.VersionV3 || job.BuildNumber < 1 || job.Generation < 1 || job.AWSProjectKey == "" {
+		return nil, errors.New("AWS artifact publishing requires deploy.jobs V3 metadata")
+	}
 	if err := prepareAndMarkBuilding(ctx, repo, job, queueUsecase, retryCount, logger); err != nil {
-		return err
+		return nil, err
 	}
 
 	imageTag, err := repo.ReadImageTag(ctx, job.DeploymentID)
 	if err != nil {
-		return markFailed(ctx, repo, job, "failed to read image tag: "+err.Error())
+		return nil, markFailed(ctx, repo, job, "failed to read image tag: "+err.Error())
 	}
 
 	repoPath, err := cloneRepo(job.CloneURL, job.DeploymentID, job.CommitSHA, credential)
 	if err != nil {
-		return markFailed(ctx, repo, job, "git checkout failed: "+err.Error())
+		return nil, markFailed(ctx, repo, job, "git checkout failed: "+err.Error())
 	}
-
 	defer func() { _ = os.RemoveAll(repoPath) }()
 
 	appDir, err := ResolveAppDir(repoPath, job.WorkingDir)
 	if err != nil {
-		return markFailed(ctx, repo, job, "resolve application directory failed: "+err.Error())
+		return nil, markFailed(ctx, repo, job, "resolve application directory failed: "+err.Error())
 	}
 	if err := requireContainedPath(repoPath, appDir); err != nil {
-		return markFailed(ctx, repo, job, "application path rejected: "+err.Error())
+		return nil, markFailed(ctx, repo, job, "application path rejected: "+err.Error())
 	}
 	if err := validateContextPaths(repoPath, appDir); err != nil {
-		return markFailed(ctx, repo, job, "application context rejected: "+err.Error())
+		return nil, markFailed(ctx, repo, job, "application context rejected: "+err.Error())
 	}
 
 	builder, pm, contextDir, err := prepareApp(repoPath, appDir, job, logger)
 	if err != nil {
-		return markFailed(ctx, repo, job, "clone/prepare failed: "+err.Error())
+		return nil, markFailed(ctx, repo, job, "clone/prepare failed: "+err.Error())
 	}
 	isStatic := buildArtifactType(builder, job.Dockerfile) == domain.BuildArtifactStatic
 
 	const dockerBuildTimeout = 15 * time.Minute
-	buildCtx, cancel := context.WithTimeout(context.Background(), dockerBuildTimeout)
+	buildCtx, cancel := context.WithTimeout(ctx, dockerBuildTimeout)
 	defer cancel()
 
-	tarPath, buildOutput, err := buildAndSaveImage(buildCtx, job, appDir, contextDir, imageTag, nodeRecipe(builder), logger)
+	buildOutput, err := buildImageForDeployment(buildCtx, job, appDir, contextDir, imageTag, nodeRecipe(builder), logger)
 	if err != nil {
 		if job.Dockerfile || !strings.Contains(buildOutput, ssrMismatchSentinel) {
-			return markFailed(ctx, repo, job, "build failed: "+err.Error())
+			return nil, markFailed(ctx, repo, job, "build failed: "+err.Error())
 		}
-
-		retryTarPath, retryErr := retryAsDynamic(buildCtx, appDir, contextDir, pm, job, imageTag, logger)
-		if retryErr != nil {
-			return markFailed(ctx, repo, job,
+		if retryErr := retryAsDynamic(buildCtx, appDir, contextDir, pm, job, imageTag, logger); retryErr != nil {
+			return nil, markFailed(ctx, repo, job,
 				"detected server-side rendering (build succeeded but produced no static output): "+retryErr.Error())
 		}
-		tarPath = retryTarPath
 		isStatic = false
 	}
-	defer func() { _ = os.Remove(tarPath) }()
 
-	if isStatic {
-		return uploadAndFinalize(ctx, repo, job, artifactUploader, queueUsecase, tarPath, logger)
+	artifact := &domain.BuildArtifact{
+		Type: domain.BuildArtifactDynamic, BuildNumber: job.BuildNumber,
+		ProjectKey: job.AWSProjectKey, Generation: job.Generation,
 	}
-	return finalizeDynamicStub(ctx, repo, job, queueUsecase, logger)
+	if isStatic {
+		tempDir, err := os.MkdirTemp("", "zd-static-site-")
+		if err != nil {
+			return nil, markFailed(ctx, repo, job, "create static export directory: "+err.Error())
+		}
+		defer func() { _ = os.RemoveAll(tempDir) }()
+		siteDir := filepath.Join(tempDir, "site")
+		if err := extractStaticSite(ctx, imageTag, siteDir); err != nil {
+			return nil, markFailed(ctx, repo, job, "export static site from image: "+err.Error())
+		}
+		if staticPublisher == nil {
+			return nil, markFailed(ctx, repo, job, "static artifact publisher is not configured")
+		}
+		artifact.Type = domain.BuildArtifactStatic
+		artifact.ArtifactKey, artifact.SHA256, err = staticPublisher.Publish(ctx, job.AWSProjectKey, job.BuildNumber, siteDir)
+		if err != nil {
+			return nil, markFailed(ctx, repo, job, "publish static artifact: "+err.Error())
+		}
+	} else {
+		if imagePublisher == nil {
+			return nil, markFailed(ctx, repo, job, "dynamic image publisher is not configured")
+		}
+		artifact.ImageDigest, err = imagePublisher.Publish(ctx, job.AWSProjectKey, job.DeploymentID, imageTag)
+		if err != nil {
+			return nil, markFailed(ctx, repo, job, "publish dynamic image: "+err.Error())
+		}
+	}
+	return artifact, nil
 }

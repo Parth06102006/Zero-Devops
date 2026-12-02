@@ -6,17 +6,17 @@ import (
 	"database/sql"
 	"fmt"
 
+	"Zero_Devops/worker_server/internal/artifacts"
+	"Zero_Devops/worker_server/internal/awsservice/ecr"
 	"Zero_Devops/worker_server/internal/config"
 	deploymentRepo "Zero_Devops/worker_server/internal/deployments/repository/pgsql"
 	"Zero_Devops/worker_server/internal/githubcredentials"
 	"Zero_Devops/worker_server/internal/logger"
 	"Zero_Devops/worker_server/internal/queue"
-	"Zero_Devops/worker_server/internal/upload"
 	"Zero_Devops/worker_server/internal/worker"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	aws_config "github.com/aws/aws-sdk-go-v2/config"
-	aws_credentials "github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	_ "github.com/lib/pq"
 	amqp "github.com/rabbitmq/amqp091-go"
@@ -34,26 +34,31 @@ func main() {
 	zap.ReplaceGlobals(baseLogger)
 	defer func() { _ = baseLogger.Sync() }()
 
-	bucketName := viper.GetString("CLOUDFLARE_BUCKET_NAME")
-	accountID := viper.GetString("CLOUDFLARE_ACCOUNT_ID")
-	accessKeyID := viper.GetString("CLOUDFLARE_ACCESS_KEY_ID")
-	accessKeySecret := viper.GetString("CLOUDFLARE_ACCESS_KEY_SECRET")
-	publicBaseURL := viper.GetString("CLOUDFLARE_PUBLIC_BASE_URL")
-
-	cfg, err := aws_config.LoadDefaultConfig(context.TODO(),
-		aws_config.WithCredentialsProvider(aws_credentials.NewStaticCredentialsProvider(accessKeyID, accessKeySecret, "")),
-		aws_config.WithRegion("auto"),
-	)
+	awsRegion := viper.GetString("AWS_REGION")
+	if awsRegion == "" {
+		awsRegion = "us-east-1"
+	}
+	awsEndpoint := viper.GetString("AWS_ENDPOINT_URL")
+	cfg, err := aws_config.LoadDefaultConfig(context.Background(), aws_config.WithRegion(awsRegion))
 	if err != nil {
 		baseLogger.Fatal("failed to load AWS config", zap.Error(err))
 	}
-
 	client := s3.NewFromConfig(cfg, func(o *s3.Options) {
-		o.BaseEndpoint = aws.String(fmt.Sprintf("https://%s.r2.cloudflarestorage.com", accountID))
+		if awsEndpoint != "" {
+			o.BaseEndpoint = aws.String(awsEndpoint)
+			o.UsePathStyle = true
+		}
 	})
-
-	// ArtifactUploader Usecase
-	artifactUploader := upload.NewUploadUsecase(client, bucketName, publicBaseURL, baseLogger)
+	staticPublisher := artifacts.NewStaticPublisher(client, viper.GetString("AWS_ARTIFACT_BUCKET"))
+	ecrRegistry, err := ecr.New(context.Background(), ecr.Config{
+		AccountID: viper.GetString("AWS_ACCOUNT_ID"), Region: awsRegion,
+		RepositoryPrefix: viper.GetString("AWS_ECR_REPOSITORY_PREFIX"),
+		RegistryHost:     viper.GetString("AWS_ECR_REGISTRY_HOST"), EndpointURL: awsEndpoint,
+	}, cfg)
+	if err != nil {
+		baseLogger.Fatal("failed to initialize trusted ECR registry", zap.Error(err))
+	}
+	imagePublisher := artifacts.NewImagePublisher(ecrRegistry, nil)
 
 	dbHost := viper.GetString("DATABASE_HOST")
 	dbPort := viper.GetString("DATABASE_PORT")
@@ -116,7 +121,7 @@ func main() {
 	}
 
 	// Worker Usecase
-	workerUsecase := worker.NewWorkerUsecase(queueClient, depRepo, artifactUploader, credentialProvider)
+	workerUsecase := worker.NewWorkerUsecase(queueClient, depRepo, staticPublisher, imagePublisher, credentialProvider)
 	if err := workerUsecase.StartWorker(baseLogger); err != nil {
 		baseLogger.Fatal("worker stopped", zap.Error(err))
 	}

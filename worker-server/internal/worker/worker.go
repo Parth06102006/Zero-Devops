@@ -4,8 +4,10 @@ package worker
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 
+	"Zero_Devops/worker_server/internal/deploymentqueue"
 	"Zero_Devops/worker_server/internal/deployments"
 	"Zero_Devops/worker_server/internal/deployments/contract"
 	"Zero_Devops/worker_server/internal/domain"
@@ -20,7 +22,8 @@ import (
 type workerUsecase struct {
 	queueClient        domain.QueueUsecase
 	repo               domain.DeploymentRepository
-	artifactUploader   domain.UploadUsecase
+	staticPublisher    domain.StaticArtifactPublisher
+	imagePublisher     domain.ImageArtifactPublisher
 	credentialProvider domain.CloneCredentialProvider
 }
 
@@ -28,13 +31,15 @@ type workerUsecase struct {
 func NewWorkerUsecase(
 	queueClient domain.QueueUsecase,
 	repo domain.DeploymentRepository,
-	artifactUploader domain.UploadUsecase,
+	staticPublisher domain.StaticArtifactPublisher,
+	imagePublisher domain.ImageArtifactPublisher,
 	credentialProvider domain.CloneCredentialProvider,
 ) domain.WorkerUsecase {
 	return &workerUsecase{
 		queueClient:        queueClient,
 		repo:               repo,
-		artifactUploader:   artifactUploader,
+		staticPublisher:    staticPublisher,
+		imagePublisher:     imagePublisher,
 		credentialProvider: credentialProvider,
 	}
 }
@@ -93,6 +98,7 @@ func (w *workerUsecase) StartWorker(baseLogger *zap.Logger) error {
 	}
 
 	baseLogger.Info("Worker consumer registered. Listening for 'deploy.jobs' messages on RabbitMQ...")
+	go w.runOutboxDispatcher(baseLogger)
 
 	for msg := range msgs {
 		request, requestV2, requestV3, err := decodeBuildDelivery(msg)
@@ -126,10 +132,37 @@ func (w *workerUsecase) StartWorker(baseLogger *zap.Logger) error {
 		logger.Info("received deploy job message", zap.Uint64("delivery_tag", msg.DeliveryTag))
 
 		credential, credentialErr := w.credentialProvider.GetCloneCredential(ctx, job.DeploymentID)
+		var artifact *domain.BuildArtifact
 		if credentialErr != nil {
 			err = fmt.Errorf("get clone credential: %w", credentialErr)
 		} else {
-			err = deployments.ProcessDeployment(ctx, w.repo, job, credential, w.artifactUploader, w.queueClient, job.RetryCount, logger)
+			artifact, err = deployments.ProcessDeployment(ctx, w.repo, job, credential, w.staticPublisher, w.imagePublisher, w.queueClient, job.RetryCount, logger)
+		}
+		if err == nil {
+			if artifact == nil {
+				err = errors.New("build completed without an artifact reference")
+			} else {
+				request := deploymentqueue.RequestV1{
+					Version: deploymentqueue.VersionV1, DeploymentID: job.DeploymentID,
+					ProjectKey: artifact.ProjectKey, BuildNumber: artifact.BuildNumber, Generation: artifact.Generation,
+				}
+				switch artifact.Type {
+				case domain.BuildArtifactStatic:
+					request.Type, request.ArtifactKey = deploymentqueue.TypeStatic, artifact.ArtifactKey
+				case domain.BuildArtifactDynamic:
+					request.Type, request.ImageDigest = deploymentqueue.TypeDynamic, artifact.ImageDigest
+				default:
+					err = fmt.Errorf("unknown build artifact type %q", artifact.Type)
+				}
+				if err == nil {
+					publication, encodeErr := deploymentqueue.Publishing(request)
+					if encodeErr != nil {
+						err = encodeErr
+					} else {
+						err = w.repo.CompleteBuildAndQueueDeployment(ctx, job.DeploymentID, *artifact, publication.Body)
+					}
+				}
+			}
 		}
 
 		maxRetriesCount := viper.GetInt("MAX_RETRIES_COUNT")

@@ -2,6 +2,9 @@
 package domain
 
 import (
+	"context"
+
+	"Zero_Devops/worker_server/internal/deploymentqueue"
 	"Zero_Devops/worker_server/internal/deployments/contract"
 
 	amqp "github.com/rabbitmq/amqp091-go"
@@ -46,5 +49,6 @@ type QueueUsecase interface {
 	PublishBuildRequest(request contract.BuildRequestV1) error
 	PublishBuildRequestV2(request contract.BuildRequestV2) error
 	PublishBuildRequestV3(request contract.BuildRequestV3) error
+	PublishDeploymentRequest(ctx context.Context, request deploymentqueue.RequestV1) error
 	PublishStatusUpdate(status DeployStatusMessage) error
 }

@@ -2,8 +2,11 @@
 package queue
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 
+	"Zero_Devops/worker_server/internal/deploymentqueue"
 	"Zero_Devops/worker_server/internal/deployments/contract"
 	"Zero_Devops/worker_server/internal/domain"
 
@@ -12,8 +15,10 @@ import (
 )
 
 type queueUsecase struct {
-	queueClient *domain.RabbitMQ
-	logger      *zap.Logger
+	queueClient      *domain.RabbitMQ
+	logger           *zap.Logger
+	publisherChannel *amqp.Channel
+	deploymentPub    *deploymentConfirmer
 }
 
 // NewQueueUsecase creates a new QueueUsecase with the given logger, connection, and channel.
@@ -36,11 +41,16 @@ func (r *queueUsecase) failOnError(err error, msg string) {
 // Close closes the RabbitMQ connection and channel.
 func (r *queueUsecase) Close() {
 	queueClient := r.queueClient
-	if cerr := queueClient.Conn.Close(); cerr != nil {
-		r.logger.Error("failed to close rabbitmq connection", zap.Error(cerr))
+	if r.publisherChannel != nil {
+		if cerr := r.publisherChannel.Close(); cerr != nil {
+			r.logger.Error("failed to close deployment publisher channel", zap.Error(cerr))
+		}
 	}
 	if cerr := queueClient.Channel.Close(); cerr != nil {
 		r.logger.Error("failed to close rabbitmq channel", zap.Error(cerr))
+	}
+	if cerr := queueClient.Conn.Close(); cerr != nil {
+		r.logger.Error("failed to close rabbitmq connection", zap.Error(cerr))
 	}
 }
 
@@ -119,7 +129,16 @@ func (r *queueUsecase) SetUpQueues() error {
 		return err
 	}
 
-	return nil
+	argsDeploymentRequests := amqp.Table{
+		"x-dead-letter-exchange":    "deploy.dlx",
+		"x-dead-letter-routing-key": deploymentRequestDLQ,
+	}
+	if err := r.ensureQueueWithDLQ(deploymentRequestQueue, deploymentRequestDLQ, deploymentRequestDLQ, argsDeploymentRequests); err != nil {
+		r.failOnError(err, "Failed to set up deployment request queue")
+		return err
+	}
+
+	return r.setupDeploymentPublisher()
 }
 
 // PublishJob publishes a deploy job to the queue.
@@ -169,6 +188,35 @@ func (r *queueUsecase) PublishBuildRequestV3(request contract.BuildRequestV3) er
 		return err
 	}
 	return r.queueClient.Channel.Publish("", "deploy.jobs", false, false, publishing)
+}
+
+func (r *queueUsecase) setupDeploymentPublisher() error {
+	if r.deploymentPub != nil {
+		return nil
+	}
+	channel, err := r.queueClient.Conn.Channel()
+	if err != nil {
+		return err
+	}
+	if err := channel.Confirm(false); err != nil {
+		_ = channel.Close()
+		return err
+	}
+	r.publisherChannel = channel
+	r.deploymentPub = &deploymentConfirmer{
+		channel:  channel,
+		confirms: channel.NotifyPublish(make(chan amqp.Confirmation, 1)),
+		returns:  channel.NotifyReturn(make(chan amqp.Return, 1)),
+	}
+	return nil
+}
+
+// PublishDeploymentRequest waits for a RabbitMQ publisher confirm before returning.
+func (r *queueUsecase) PublishDeploymentRequest(ctx context.Context, request deploymentqueue.RequestV1) error {
+	if r.deploymentPub == nil {
+		return errors.New("deployment request publisher is not initialized; call SetUpQueues first")
+	}
+	return r.deploymentPub.Publish(ctx, request)
 }
 
 // PublishStatusUpdate publishes a deployment status message to the queue.
