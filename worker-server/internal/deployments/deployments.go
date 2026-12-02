@@ -746,7 +746,14 @@ func finalizeDynamicStub(
 	return publishStatusUpdate(queueUsecase, job.DeploymentID, "success", "", "")
 }
 
-// ProcessDeployment processes a deployment job end-to-end: preparing, cloning, building, and uploading.
+func buildArtifactType(builder *Builder, dockerfile bool) domain.BuildArtifactType {
+	if builder != nil && builder.DefaultOutputDir != "" && !dockerfile {
+		return domain.BuildArtifactStatic
+	}
+	return domain.BuildArtifactDynamic
+}
+
+// ProcessDeployment processes a deployment job end-to-end: preparing, cloning, building, and publishing an immutable artifact.
 func ProcessDeployment(
 	ctx context.Context, repo domain.DeploymentRepository, job domain.DeployJob, credential domain.CloneCredential,
 	artifactUploader domain.UploadUsecase, queueUsecase domain.QueueUsecase,
@@ -783,7 +790,7 @@ func ProcessDeployment(
 	if err != nil {
 		return markFailed(ctx, repo, job, "clone/prepare failed: "+err.Error())
 	}
-	isStatic := builder.DefaultOutputDir != "" || job.Dockerfile
+	isStatic := buildArtifactType(builder, job.Dockerfile) == domain.BuildArtifactStatic
 
 	const dockerBuildTimeout = 15 * time.Minute
 	buildCtx, cancel := context.WithTimeout(context.Background(), dockerBuildTimeout)

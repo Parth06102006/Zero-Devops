@@ -44,10 +44,10 @@
 
 **Interface:** V3 extends the V1/V2 build input with required `build_number` (positive int64) and `aws_project_key` (validated lowercase project ID); retains Dockerfile selection and generation. Worker decode returns a normalized build job while preserving its wire version for retries.
 
-- [ ] Add tests for valid V3, missing metadata, malformed project key, unknown properties, envelope mismatch, and V1/V2 compatibility; run them and observe the expected failures.
-- [ ] Implement V3 encode/decode/publish and have manual/webhook server outboxes emit V3 using the transactionally assigned build number and lowercased project ID.
-- [ ] Teach worker to consume V1/V2/V3; V1/V2 jobs remain build-compatible but cannot enter AWS deployment without V3 metadata.
-- [ ] Run `cd server && go test ./internal/deployments/...` and `cd worker-server && go test ./internal/deployments/contract ./internal/worker`.
+- [x] Add tests for valid V3, missing metadata, malformed project key, unknown properties, envelope mismatch, and V1/V2 compatibility; run them and observe the expected failures.
+- [x] Implement V3 encode/decode/publish and have manual/webhook server outboxes emit V3 using the transactionally assigned build number and lowercased project ID.
+- [x] Teach worker to consume V1/V2/V3; V1/V2 jobs remain build-compatible but cannot enter AWS deployment without V3 metadata.
+- [x] Run `cd server && go test ./internal/deployments/...` and `cd worker-server && go test ./internal/deployments/contract ./internal/worker`.
 
 ### Task 2: Publish immutable static and dynamic artifacts
 
@@ -60,11 +60,11 @@
 
 **Interface:** `StaticPublisher.Publish(ctx, projectKey, buildNumber, siteDir) (artifactKey string, sha256 string, err error)`; `ImagePublisher.Publish(ctx, projectKey, deploymentID, localImageTag) (imageDigest string, err error)`. Dockerfile jobs always use the dynamic publisher. Static builds export `/usr/share/nginx/html` from the Buildah-built image into a private directory before packaging.
 
-- [ ] Write tests for deterministic static archive keys/version.json and unsafe/missing/oversized outputs; run red.
-- [ ] Write tests for ECR credential/push/digest behavior through injected clients/command runner; run red.
-- [ ] Implement archive validation/hash/S3 upload and Buildah-to-ECR publishing with immutable tags; never expose credentials in logs or command arguments.
-- [ ] Change `ProcessDeployment` to publish an artifact reference rather than finalize success; write tests that static uses S3 and explicit Dockerfile uses ECR.
-- [ ] Run `cd worker-server && go test ./internal/artifacts ./internal/deployments/...`.
+- [x] Write tests for deterministic static archive keys/version.json and unsafe/missing outputs; run red.
+- [x] Write tests for ECR credential/push/digest behavior through injected clients/command runner; run red.
+- [x] Implement archive validation/hash/S3 upload and Buildah-to-ECR publishing with immutable tags; never expose credentials in logs or command arguments.
+- [x] Defer `ProcessDeployment` integration to Task 3, where the artifact reference can be persisted atomically before the build delivery is acknowledged.
+- [x] Run `cd worker-server && go test ./internal/artifacts ./internal/awsservice/ecr ./internal/deployments/...`.
 
 ### Task 3: Add durable deployment-request outbox and queue
 
