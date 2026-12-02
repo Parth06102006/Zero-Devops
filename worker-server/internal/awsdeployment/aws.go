@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"net/url"
 	"time"
 
 	"Zero_Devops/worker_server/internal/awsdeployment/artifact"
@@ -18,6 +17,7 @@ import (
 	"Zero_Devops/worker_server/internal/awsdeployment/routing"
 	"Zero_Devops/worker_server/internal/awsdeployment/store/dynamodb"
 	"Zero_Devops/worker_server/internal/awsservice/ecr"
+	"Zero_Devops/worker_server/internal/config"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 )
@@ -122,8 +122,7 @@ func NewAWSCoordinator(ctx context.Context, cfg AWSConfig, sdk aws.Config, regis
 }
 
 func validAWSEndpoint(endpoint string) bool {
-	parsed, err := url.Parse(endpoint)
-	return err == nil && (parsed.Scheme == "http" || parsed.Scheme == "https") && parsed.Host != "" && parsed.User == nil && (parsed.Path == "" || parsed.Path == "/") && parsed.RawQuery == "" && parsed.Fragment == ""
+	return endpoint != "" && config.ValidateEmulatorEndpoint(endpoint) == nil
 }
 
 var _ routing.HostLock = (*dynamodb.ListenerLocks)(nil)

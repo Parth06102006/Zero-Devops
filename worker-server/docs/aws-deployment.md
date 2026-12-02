@@ -20,7 +20,7 @@ See `.env.example` for the complete environment-variable list. Production mode n
 
 Build upload uses the worker's temporary workload identity. Deployment adapters use `AWS_DEPLOY_ROLE_ARN` via STS AssumeRole (separate credentials); no static AWS keys belong in this repository. Restrict the runtime and assumed-role IAM policies to the configured buckets/prefixes, ECR repositories, release table, ECS/ALB resources, CloudFront distributions, and required identity calls. S3 artifact/site buckets must be distinct; the site prefix must be exclusively controlled by the deployer.
 
-`AWS_ENDPOINT_URL` enables emulator endpoints and forces path-style S3 access. It is deliberately rejected if it includes URL credentials, query/fragment, or a non-root path. Do not set it in production.
+`AWS_ENDPOINT_URL` is only for LocalStack/loopback emulator endpoints and forces path-style S3 access. Remote hosts, URL credentials, query/fragment, and non-root paths are rejected before any AWS request; this override is not valid in production.
 
 ## LocalStack checks
 

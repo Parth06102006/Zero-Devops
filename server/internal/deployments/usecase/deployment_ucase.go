@@ -448,40 +448,36 @@ func (d *deploymentUsecase) CreateProjectBuild(ctx context.Context, userID strin
 
 	now := time.Now()
 	deployment := &domain.Deployment{
-		UserID:                    userID,
-		RepoID:                    project.GitHubRepositoryID,
-		CloneURL:                  cloneURL,
-		Status:                    domain.DeploymentStatusPending,
-		ProjectID:                 project.ID,
-		GithubInstallationID:      installation.ID,
-		CommitSHA:                 commitSHA,
-		RequestedRef:              shaOrRef,
-		Trigger:                   contract.TriggerManual,
-		DesiredRevisionGeneration: project.DesiredRevisionGeneration,
-		ConfigurationSnapshot:     config,
-		ConfigurationVersion:      project.ConfigurationVersion,
-		CommandPolicyVersion:      project.CommandPolicyVersion,
-		CommandScanResult:         project.CommandScanResult,
-		ManualIdempotencyKey:      idempotencyKey.String(),
-		CreatedAt:                 now,
-		UpdatedAt:                 now,
+		UserID:                userID,
+		RepoID:                project.GitHubRepositoryID,
+		CloneURL:              cloneURL,
+		Status:                domain.DeploymentStatusPending,
+		ProjectID:             project.ID,
+		GithubInstallationID:  installation.ID,
+		CommitSHA:             commitSHA,
+		RequestedRef:          shaOrRef,
+		Trigger:               contract.TriggerManual,
+		ConfigurationSnapshot: config,
+		ConfigurationVersion:  project.ConfigurationVersion,
+		CommandPolicyVersion:  project.CommandPolicyVersion,
+		CommandScanResult:     project.CommandScanResult,
+		ManualIdempotencyKey:  idempotencyKey.String(),
+		CreatedAt:             now,
+		UpdatedAt:             now,
 	}
 	correlationID := strings.TrimSpace(params.CorrelationID)
 	if correlationID == "" {
 		correlationID = uuid.NewString()
 	}
 
-	// Transactional outbox (Task 5, plan-server-12-08.md): the deployments row
-	// and its deploy.jobs V1 outbox event are committed in one transaction by
-	// StoreProjectBuildWithOutbox. The outbox dispatcher is the only deploy.jobs
-	// producer; there is no synchronous publish here, so a crash after the DB
-	// commit can no longer lose an accepted build.
+	// The repository atomically advances generation/build number and commits the
+	// deployment with its deploy.jobs V3 outbox event; the dispatcher is the only
+	// producer, so a crash after commit cannot lose an accepted build.
 	deployment, err = d.deploymentRepo.StoreProjectBuildWithOutbox(ctx, domain.StoreProjectBuildWithOutboxParams{
-		Deployment:                deployment,
-		EventID:                   uuid.NewString(),
-		InstallationID:            installation.InstallationID,
-		CorrelationID:             correlationID,
-		DesiredRevisionGeneration: project.DesiredRevisionGeneration,
+		Deployment:     deployment,
+		EventID:        uuid.NewString(),
+		InstallationID: installation.InstallationID,
+		CorrelationID:  correlationID,
 	})
 	if err != nil {
 		if errors.Is(err, domain.ErrConflict) {

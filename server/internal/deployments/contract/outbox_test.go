@@ -28,6 +28,14 @@ func TestEncodeOutboxV3RejectsMissingBuildNumber(t *testing.T) {
 	}
 }
 
+func TestEncodeOutboxV3RejectsGenerationZero(t *testing.T) {
+	request := validRequest()
+	request.Generation = 0
+	if _, _, err := EncodeOutboxV3(request, false, 1); err == nil {
+		t.Fatal("EncodeOutboxV3 accepted generation zero")
+	}
+}
+
 func TestOutboxDockerfileSelection(t *testing.T) {
 	for _, optIn := range []bool{false, true} {
 		req := validRequest()

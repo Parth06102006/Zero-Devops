@@ -65,7 +65,7 @@ func (h *DeploymentHandler) CreateProjectBuild(c *echo.Context) error {
 	}
 
 	// The inline publisher was removed here: the usecase now durably records the
-	// build plus its deploy.jobs V1 outbox event, so publishing happens through
+	// build plus its deploy.jobs V3 outbox event, so publishing happens through
 	// the outbox dispatcher rather than directly from the handler.
 	deployment, err := h.dUsecase.CreateProjectBuild(c.Request().Context(), userID, domain.CreateProjectBuildParams{
 		ProjectID:      projectID,

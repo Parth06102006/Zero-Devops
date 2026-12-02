@@ -107,9 +107,9 @@ func scanDeployment(row deploymentRowScanner) (domain.Deployment, error) {
 // WithOutbox variants, which add the transactional outbox event.)
 
 // StoreWebhookBuildWithOutbox durably records a webhook-triggered build and its
-// deploy.jobs V1 outbox event in one transaction. The deployments row snapshots
+// deploy.jobs V3 outbox event in one transaction. The deployments row snapshots
 // the project's approved configuration and the exact pushed commit; the outbox
-// row carries the complete V1 BuildRequestV1 payload (with the generated
+// row carries the complete BuildRequestV3 payload (with the generated
 // deployment ID) so a later dispatcher can publish it to RabbitMQ without
 // losing an accepted build. The project's desired-revision generation is
 // advanced and a per-project build number is consumed inside the same
@@ -350,9 +350,9 @@ func (m *pgSQLDeploymentRepository) queryDeployments(ctx context.Context, query 
 // durable deploy.status consumer applies all three fields atomically through
 // ApplyStatusUpdate, and these single-field updates had no other callers.)
 
-// StoreProjectBuildWithOutbox durably records a manual project build and its
-// deploy.jobs V1 outbox event in one transaction. Duplicate manual idempotency
-// keys for the same project map to domain.ErrConflict.
+// StoreProjectBuildWithOutbox records a manual build, advances its generation
+// and build number, and stores the V3 outbox event in one transaction. Duplicate
+// manual idempotency keys roll back both counters and map to domain.ErrConflict.
 //
 //nolint:funlen // transaction intentionally keeps deployment and outbox writes together.
 func (m *pgSQLDeploymentRepository) StoreProjectBuildWithOutbox(
@@ -386,10 +386,6 @@ func (m *pgSQLDeploymentRepository) StoreProjectBuildWithOutbox(
 	if d.Trigger == "" {
 		d.Trigger = contract.TriggerManual
 	}
-	if params.DesiredRevisionGeneration != 0 {
-		d.DesiredRevisionGeneration = params.DesiredRevisionGeneration
-	}
-
 	tx, err := m.Conn.BeginTx(ctx, nil)
 	if err != nil {
 		log := appmiddleware.LoggerFromContext(ctx)
@@ -400,17 +396,17 @@ func (m *pgSQLDeploymentRepository) StoreProjectBuildWithOutbox(
 		_ = tx.Rollback()
 	}()
 
-	// Consume a per-project build number inside the transaction (shared
-	// sequence with webhook builds). The projects row lock is held until
-	// commit, so concurrent builds can never receive the same number, and a
-	// failed build rolls the number back with the insert.
-	var buildNumber int64
+	// Advance the revision generation and consume a per-project build number
+	// together inside the transaction. The projects row lock serializes manual
+	// and webhook builds; a failed/duplicate insert rolls both counters back.
+	var generation, buildNumber int64
 	if err := tx.QueryRowContext(ctx, `
 		UPDATE projects
-		SET next_build_number = next_build_number + 1
+		SET desired_revision_generation = desired_revision_generation + 1,
+			next_build_number = next_build_number + 1
 		WHERE id = $1
-		RETURNING next_build_number
-	`, d.ProjectID).Scan(&buildNumber); err != nil {
+		RETURNING desired_revision_generation, next_build_number
+	`, d.ProjectID).Scan(&generation, &buildNumber); err != nil {
 		if err == sql.ErrNoRows {
 			return nil, domain.ErrNotFound
 		}
@@ -419,6 +415,7 @@ func (m *pgSQLDeploymentRepository) StoreProjectBuildWithOutbox(
 		return nil, err
 	}
 	d.BuildNumber = buildNumber
+	d.DesiredRevisionGeneration = generation
 
 	query := `
 		INSERT INTO deployments (

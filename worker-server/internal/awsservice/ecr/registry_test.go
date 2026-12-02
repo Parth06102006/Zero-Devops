@@ -84,6 +84,10 @@ func TestEmulatorEndpointRequiresExplicitTrustedHostAndRootPath(t *testing.T) {
 	if _, err := NewWithClients(context.Background(), cfg, client, identity); err == nil {
 		t.Fatal("emulator endpoint accepted a path that could redirect signed requests")
 	}
+	cfg.EndpointURL = "https://aws.example"
+	if _, err := NewWithClients(context.Background(), cfg, client, identity); err == nil {
+		t.Fatal("remote AWS endpoint was accepted as a local emulator")
+	}
 }
 
 func TestEnsureRepositoryCreatesImmutableProjectRepository(t *testing.T) {

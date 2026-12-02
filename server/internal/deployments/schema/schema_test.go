@@ -61,6 +61,11 @@ func TestProjectBuildOutboxPayloadConformsToV3(t *testing.T) {
 	if err := v3.Validate(doc); err != nil {
 		t.Fatalf("V3 payload rejected by shared schema: %v", err)
 	}
+	fields := doc.(map[string]any)
+	fields["generation"] = float64(0)
+	if err := v3.Validate(fields); err == nil {
+		t.Fatal("V3 schema accepted generation zero")
+	}
 }
 
 func TestOptedInOutboxPayloadConformsToV2(t *testing.T) {

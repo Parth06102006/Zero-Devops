@@ -88,6 +88,9 @@ func (b BuildRequestV3) Validate() error {
 	if b.BuildNumber < 1 {
 		return errors.New("build_number must be >= 1")
 	}
+	if b.Generation < 1 {
+		return errors.New("generation must be >= 1 for V3")
+	}
 	if !projectKeyPattern.MatchString(b.AWSProjectKey) {
 		return errors.New("aws_project_key must be a lowercase DNS label of 2-39 characters")
 	}

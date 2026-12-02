@@ -17,7 +17,7 @@
     "commit_sha": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
     "requested_ref": {"type": ["string", "null"]},
     "trigger": {"type": "string", "enum": ["manual", "webhook_push"]},
-    "generation": {"type": "integer", "minimum": 0},
+    "generation": {"type": "integer", "minimum": 1},
     "retry_count": {"type": "integer", "minimum": 0},
     "correlation_id": {"type": "string", "minLength": 1},
     "configuration": {"type": "object", "additionalProperties": false, "required": ["executable", "args", "working_dir", "scanner_policy_version"], "properties": {"executable": {"type": "string", "minLength": 1}, "args": {"type": "array", "items": {"type": "string"}}, "working_dir": {"type": "string", "minLength": 1}, "scanner_policy_version": {"type": "string", "minLength": 1}}},

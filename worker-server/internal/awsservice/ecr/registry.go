@@ -11,6 +11,7 @@ import (
 
 	"Zero_Devops/worker_server/internal/artifacts"
 	deploydomain "Zero_Devops/worker_server/internal/awsdeployment/domain"
+	"Zero_Devops/worker_server/internal/config"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/aws/arn"
@@ -71,6 +72,9 @@ func New(ctx context.Context, cfg Config, sdk aws.Config) (*Registry, error) {
 }
 
 func NewWithClients(ctx context.Context, cfg Config, client api, identity identityAPI) (*Registry, error) {
+	if err := config.ValidateEmulatorEndpoint(cfg.EndpointURL); err != nil {
+		return nil, fmt.Errorf("ecr: invalid emulator endpoint: %w", err)
+	}
 	if cfg.EndpointURL != "" && strings.TrimSpace(cfg.RegistryHost) == "" {
 		return nil, errors.New("ecr: emulator endpoint requires an explicit registry host")
 	}
@@ -83,12 +87,6 @@ func NewWithClients(ctx context.Context, cfg Config, client api, identity identi
 	}
 	if parsed, err := url.Parse("https://" + registry); err != nil || parsed.Host != registry || parsed.Path != "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
 		return nil, errors.New("ecr: invalid registry host")
-	}
-	if cfg.EndpointURL != "" {
-		endpoint, err := url.Parse(cfg.EndpointURL)
-		if err != nil || (endpoint.Scheme != "http" && endpoint.Scheme != "https") || endpoint.Host == "" || endpoint.User != nil || (endpoint.Path != "" && endpoint.Path != "/") || endpoint.RawQuery != "" || endpoint.Fragment != "" {
-			return nil, errors.New("ecr: invalid emulator endpoint")
-		}
 	}
 	out, err := identity.GetCallerIdentity(ctx, &sts.GetCallerIdentityInput{})
 	if err != nil {

@@ -93,7 +93,7 @@ const (
 // StoreWebhookBuildParams carries the immutable inputs for a webhook-triggered
 // build. The repository advances the project's desired-revision generation
 // and consumes a build number inside the same transaction as the deployments
-// row and deploy.jobs V1 outbox event, so a redelivered webhook delivery can
+// row and deploy.jobs V3 outbox event, so a redelivered webhook delivery can
 // never bump the generation without also creating the build (the unique
 // webhook_delivery_id violation rolls the whole transaction back).
 type StoreWebhookBuildParams struct {
@@ -109,8 +109,8 @@ type StoreWebhookBuildParams struct {
 	ConfigurationVersion  int
 	CommandPolicyVersion  string
 	CommandScanResult     CommandScanResult
-	EventID               string // deploy.jobs event ID (V1 payload event_id)
-	InstallationID        int64  // external GitHub installation ID (V1 payload installation_id)
+	EventID               string // deploy.jobs event ID (V3 payload event_id)
+	InstallationID        int64  // external GitHub installation ID (V3 payload installation_id)
 	CorrelationID         string
 }
 
@@ -130,16 +130,15 @@ type OutboxEvent struct {
 	UpdatedAt      time.Time
 }
 
-// StoreProjectBuildWithOutboxParams carries the immutable inputs for a
-// manual project build plus the deploy.jobs V1 outbox payload fields.
-// The repository persists the deployments row and the outbox event in one transaction.
+// StoreProjectBuildWithOutboxParams carries the immutable inputs for a manual
+// project build and its V3 deploy.jobs outbox event. The repository assigns the
+// next generation/build number and commits both rows in one transaction.
 type StoreProjectBuildWithOutboxParams struct {
-	Deployment                *Deployment // pre-filled row fields (status pending, trigger, SHA, etc.)
-	EventID                   string
-	InstallationID            int64 // external GitHub installation ID (V1 payload)
-	CorrelationID             string
-	RepositoryFullName        string
-	DesiredRevisionGeneration int64
+	Deployment         *Deployment // pre-filled row fields (status pending, trigger, SHA, etc.)
+	EventID            string
+	InstallationID     int64 // external GitHub installation ID (V3 payload)
+	CorrelationID      string
+	RepositoryFullName string
 }
 
 // ApplyStatusParams is the worker-reported status update to apply atomically.

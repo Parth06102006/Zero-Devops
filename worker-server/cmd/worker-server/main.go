@@ -76,6 +76,9 @@ func main() {
 		awsRegion = "us-east-1"
 	}
 	awsEndpoint := viper.GetString("AWS_ENDPOINT_URL")
+	if err := config.ValidateEmulatorEndpoint(awsEndpoint); err != nil {
+		baseLogger.Fatal("invalid AWS_ENDPOINT_URL", zap.Error(err))
+	}
 	cfg, err := aws_config.LoadDefaultConfig(context.Background(), aws_config.WithRegion(awsRegion))
 	if err != nil {
 		baseLogger.Fatal("failed to load AWS config", zap.Error(err))

@@ -36,6 +36,9 @@ func (b BuildRequestV3) Validate() error {
 	if b.BuildNumber < 1 {
 		return errors.New("build_number must be >= 1")
 	}
+	if b.Generation < 1 {
+		return errors.New("generation must be >= 1 for V3")
+	}
 	if !awsProjectKeyPattern.MatchString(b.AWSProjectKey) {
 		return errors.New("aws_project_key must be a lowercase DNS label of 2-39 characters")
 	}
@@ -66,13 +69,15 @@ func ValidateMetadataV3(req BuildRequestV3, contentType, messageID, correlationI
 	if err := ValidateMetadata(base, contentType, messageID, correlationID, nil); err != nil {
 		return err
 	}
-	if headers != nil {
-		if h, ok := headers[HeaderVersion]; ok && h != nil {
-			v, ok := h.(int32)
-			if !ok || int(v) != VersionV3 {
-				return fmt.Errorf("header %s must be int32(%d)", HeaderVersion, VersionV3)
-			}
-		}
+	if messageID == "" || messageID != req.EventID || correlationID == "" || correlationID != req.CorrelationID {
+		return errors.New("V3 AMQP message and correlation IDs are required and must match the body")
+	}
+	if headers == nil {
+		return errors.New("V3 AMQP schema version header is required")
+	}
+	version, ok := headers[HeaderVersion].(int32)
+	if !ok || int(version) != VersionV3 {
+		return fmt.Errorf("header %s must be int32(%d)", HeaderVersion, VersionV3)
 	}
 	return nil
 }
