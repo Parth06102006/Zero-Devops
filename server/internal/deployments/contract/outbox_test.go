@@ -5,6 +5,37 @@ import (
 	"testing"
 )
 
+func TestEncodeOutboxV3IncludesRequiredDeploymentMetadata(t *testing.T) {
+	version, body, err := EncodeOutboxV3(validRequest(), true, 8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if version != VersionV3 {
+		t.Fatalf("version = %d, want %d", version, VersionV3)
+	}
+	got, err := DecodeV3(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.BuildNumber != 8 || got.AWSProjectKey != "proj-01j5xyzabc123" || got.Dockerfile == nil || !*got.Dockerfile {
+		t.Fatalf("V3 metadata = %+v", got)
+	}
+}
+
+func TestEncodeOutboxV3RejectsMissingBuildNumber(t *testing.T) {
+	if _, _, err := EncodeOutboxV3(validRequest(), false, 0); err == nil {
+		t.Fatal("EncodeOutboxV3 accepted build number zero")
+	}
+}
+
+func TestEncodeOutboxV3RejectsGenerationZero(t *testing.T) {
+	request := validRequest()
+	request.Generation = 0
+	if _, _, err := EncodeOutboxV3(request, false, 1); err == nil {
+		t.Fatal("EncodeOutboxV3 accepted generation zero")
+	}
+}
+
 func TestOutboxDockerfileSelection(t *testing.T) {
 	for _, optIn := range []bool{false, true} {
 		req := validRequest()

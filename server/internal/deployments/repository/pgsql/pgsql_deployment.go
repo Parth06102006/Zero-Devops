@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	appmiddleware "Zero_Devops/server/internal/middleware"
@@ -106,9 +107,9 @@ func scanDeployment(row deploymentRowScanner) (domain.Deployment, error) {
 // WithOutbox variants, which add the transactional outbox event.)
 
 // StoreWebhookBuildWithOutbox durably records a webhook-triggered build and its
-// deploy.jobs V1 outbox event in one transaction. The deployments row snapshots
+// deploy.jobs V3 outbox event in one transaction. The deployments row snapshots
 // the project's approved configuration and the exact pushed commit; the outbox
-// row carries the complete V1 BuildRequestV1 payload (with the generated
+// row carries the complete BuildRequestV3 payload (with the generated
 // deployment ID) so a later dispatcher can publish it to RabbitMQ without
 // losing an accepted build. The project's desired-revision generation is
 // advanced and a per-project build number is consumed inside the same
@@ -225,7 +226,7 @@ func (m *pgSQLDeploymentRepository) StoreWebhookBuildWithOutbox(ctx context.Cont
 			ScannerPolicyVersion: params.ConfigurationSnapshot.ScannerPolicyVersion,
 		},
 	}
-	version, payload, err := contract.EncodeOutbox(job, params.ConfigurationSnapshot.Dockerfile)
+	version, payload, err := contract.EncodeOutboxV3(job, params.ConfigurationSnapshot.Dockerfile, deployment.BuildNumber)
 	if err != nil {
 		return nil, fmt.Errorf("encode deploy.jobs outbox payload: %w", err)
 	}
@@ -349,9 +350,9 @@ func (m *pgSQLDeploymentRepository) queryDeployments(ctx context.Context, query 
 // durable deploy.status consumer applies all three fields atomically through
 // ApplyStatusUpdate, and these single-field updates had no other callers.)
 
-// StoreProjectBuildWithOutbox durably records a manual project build and its
-// deploy.jobs V1 outbox event in one transaction. Duplicate manual idempotency
-// keys for the same project map to domain.ErrConflict.
+// StoreProjectBuildWithOutbox records a manual build, advances its generation
+// and build number, and stores the V3 outbox event in one transaction. Duplicate
+// manual idempotency keys roll back both counters and map to domain.ErrConflict.
 //
 //nolint:funlen // transaction intentionally keeps deployment and outbox writes together.
 func (m *pgSQLDeploymentRepository) StoreProjectBuildWithOutbox(
@@ -385,10 +386,6 @@ func (m *pgSQLDeploymentRepository) StoreProjectBuildWithOutbox(
 	if d.Trigger == "" {
 		d.Trigger = contract.TriggerManual
 	}
-	if params.DesiredRevisionGeneration != 0 {
-		d.DesiredRevisionGeneration = params.DesiredRevisionGeneration
-	}
-
 	tx, err := m.Conn.BeginTx(ctx, nil)
 	if err != nil {
 		log := appmiddleware.LoggerFromContext(ctx)
@@ -399,17 +396,17 @@ func (m *pgSQLDeploymentRepository) StoreProjectBuildWithOutbox(
 		_ = tx.Rollback()
 	}()
 
-	// Consume a per-project build number inside the transaction (shared
-	// sequence with webhook builds). The projects row lock is held until
-	// commit, so concurrent builds can never receive the same number, and a
-	// failed build rolls the number back with the insert.
-	var buildNumber int64
+	// Advance the revision generation and consume a per-project build number
+	// together inside the transaction. The projects row lock serializes manual
+	// and webhook builds; a failed/duplicate insert rolls both counters back.
+	var generation, buildNumber int64
 	if err := tx.QueryRowContext(ctx, `
 		UPDATE projects
-		SET next_build_number = next_build_number + 1
+		SET desired_revision_generation = desired_revision_generation + 1,
+			next_build_number = next_build_number + 1
 		WHERE id = $1
-		RETURNING next_build_number
-	`, d.ProjectID).Scan(&buildNumber); err != nil {
+		RETURNING desired_revision_generation, next_build_number
+	`, d.ProjectID).Scan(&generation, &buildNumber); err != nil {
 		if err == sql.ErrNoRows {
 			return nil, domain.ErrNotFound
 		}
@@ -418,6 +415,7 @@ func (m *pgSQLDeploymentRepository) StoreProjectBuildWithOutbox(
 		return nil, err
 	}
 	d.BuildNumber = buildNumber
+	d.DesiredRevisionGeneration = generation
 
 	query := `
 		INSERT INTO deployments (
@@ -465,7 +463,7 @@ func (m *pgSQLDeploymentRepository) StoreProjectBuildWithOutbox(
 			ScannerPolicyVersion: d.ConfigurationSnapshot.ScannerPolicyVersion,
 		},
 	}
-	version, payload, err := contract.EncodeOutbox(job, d.ConfigurationSnapshot.Dockerfile)
+	version, payload, err := contract.EncodeOutboxV3(job, d.ConfigurationSnapshot.Dockerfile, d.BuildNumber)
 	if err != nil {
 		return nil, fmt.Errorf("encode deploy.jobs outbox payload: %w", err)
 	}
@@ -730,9 +728,22 @@ func (m *pgSQLDeploymentRepository) ResetStuckPublishing(ctx context.Context, ol
 	return reset, nil
 }
 
+func statusIdentityMatches(params domain.ApplyStatusParams, deployment domain.Deployment) bool {
+	if params.ProjectKey == "" && params.BuildNumber == 0 && params.Generation == 0 {
+		return true
+	}
+	return params.ProjectKey != "" && params.BuildNumber > 0 && params.Generation > 0 &&
+		params.ProjectKey == strings.ToLower(deployment.ProjectID) && params.BuildNumber == deployment.BuildNumber &&
+		params.Generation == deployment.DesiredRevisionGeneration
+}
+
+func canTransitionDeploymentStatus(current, next domain.DeploymentStatus) bool {
+	return !isTerminalDeploymentStatus(current) || current == next
+}
+
 func isTerminalDeploymentStatus(status domain.DeploymentStatus) bool {
 	switch status {
-	case domain.DeploymentStatusSuccess, domain.DeploymentStatusFailed, domain.DeploymentStatusCanceled:
+	case domain.DeploymentStatusSuccess, domain.DeploymentStatusFailed, domain.DeploymentStatusCanceled, domain.DeploymentStatusRolledBack:
 		return true
 	default:
 		return false
@@ -749,7 +760,9 @@ func (m *pgSQLDeploymentRepository) ApplyStatusUpdate(ctx context.Context, param
 		domain.DeploymentStatusBuilding,
 		domain.DeploymentStatusSuccess,
 		domain.DeploymentStatusFailed,
-		domain.DeploymentStatusCanceled:
+		domain.DeploymentStatusCanceled,
+		domain.DeploymentStatusDeploying,
+		domain.DeploymentStatusRolledBack:
 	default:
 		return nil, domain.ErrInvalidStatus
 	}
@@ -781,12 +794,15 @@ func (m *pgSQLDeploymentRepository) ApplyStatusUpdate(ctx context.Context, param
 		log.Error("failed to load deployment for status update", zap.String("deployment_id", params.DeploymentID), zap.Error(err))
 		return nil, err
 	}
+	if !statusIdentityMatches(params, deploymentRow) {
+		return nil, domain.ErrInvalidStatus
+	}
 
 	// Terminal statuses are immutable: once a deployment is success, failed, or
 	// canceled, only an idempotent update to the same status is accepted. This
 	// stops out-of-order or duplicate worker messages from regressing a finished
 	// deployment (for example success back to building).
-	if isTerminalDeploymentStatus(deploymentRow.Status) && deploymentRow.Status != params.Status {
+	if !canTransitionDeploymentStatus(deploymentRow.Status, params.Status) {
 		log := appmiddleware.LoggerFromContext(ctx)
 		log.Warn("rejected deployment status transition from terminal state",
 			zap.String("deployment_id", params.DeploymentID),

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 
 	amqp "github.com/rabbitmq/amqp091-go"
 )
@@ -32,6 +33,24 @@ func EncodeOutbox(req BuildRequestV1, dockerfile bool) (version int, payload []b
 	return VersionV1, body, err
 }
 
+// EncodeOutboxV3 snapshots the build and deployment metadata atomically with acceptance.
+func EncodeOutboxV3(req BuildRequestV1, dockerfile bool, buildNumber int64) (int, []byte, error) {
+	req.Version = VersionV1
+	selectedDockerfile := dockerfile
+	v3 := BuildRequestV3{
+		BuildRequestV1: req,
+		Dockerfile:     &selectedDockerfile,
+		BuildNumber:    buildNumber,
+		AWSProjectKey:  strings.ToLower(req.ProjectID),
+	}
+	v3.Version = VersionV3
+	if err := v3.Validate(); err != nil {
+		return 0, nil, err
+	}
+	body, err := json.Marshal(v3)
+	return VersionV3, body, err
+}
+
 // PublishingOutbox validates the stored row's version before publishing the immutable snapshot.
 func PublishingOutbox(version int, body []byte) (amqp.Publishing, error) {
 	switch version {
@@ -43,9 +62,27 @@ func PublishingOutbox(version int, body []byte) (amqp.Publishing, error) {
 		return Publishing(req)
 	case VersionV2:
 		return publishingV2(body)
+	case VersionV3:
+		return publishingV3(body)
 	default:
 		return amqp.Publishing{}, fmt.Errorf("message version %d is not supported", version)
 	}
+}
+
+func publishingV3(body []byte) (amqp.Publishing, error) {
+	req, err := DecodeV3(body)
+	if err != nil {
+		return amqp.Publishing{}, err
+	}
+	encoded, err := json.Marshal(req)
+	if err != nil {
+		return amqp.Publishing{}, err
+	}
+	return amqp.Publishing{
+		ContentType: ContentTypeJSON, ContentEncoding: "utf-8", DeliveryMode: amqp.Persistent,
+		MessageId: req.EventID, CorrelationId: req.CorrelationID,
+		Headers: amqp.Table{HeaderVersion: int32(VersionV3)}, Body: encoded,
+	}, nil
 }
 
 func publishingV2(body []byte) (amqp.Publishing, error) {

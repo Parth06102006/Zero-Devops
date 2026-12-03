@@ -38,11 +38,34 @@ services:
       RABBITMQ_CONNECTION_STRING: ${WORKER_RABBITMQ_CONNECTION_STRING:?set WORKER_RABBITMQ_CONNECTION_STRING in .env}
       SERVER_INTERNAL_URL: ${SERVER_INTERNAL_URL:?set SERVER_INTERNAL_URL in .env}
       WORKER_INTERNAL_AUTH_TOKEN: ${WORKER_INTERNAL_AUTH_TOKEN:?set WORKER_INTERNAL_AUTH_TOKEN in .env}
-      CLOUDFLARE_BUCKET_NAME: ${CLOUDFLARE_BUCKET_NAME}
-      CLOUDFLARE_ACCOUNT_ID: ${CLOUDFLARE_ACCOUNT_ID}
-      CLOUDFLARE_ACCESS_KEY_ID: ${CLOUDFLARE_ACCESS_KEY_ID}
-      CLOUDFLARE_ACCESS_KEY_SECRET: ${CLOUDFLARE_ACCESS_KEY_SECRET}
-      CLOUDFLARE_PUBLIC_BASE_URL: ${CLOUDFLARE_PUBLIC_BASE_URL:-}
+      AWS_REGION: ${AWS_REGION:-us-east-1}
+      AWS_ENDPOINT_URL: ${AWS_ENDPOINT_URL:-}
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
+      AWS_ACCOUNT_ID: ${AWS_ACCOUNT_ID:-}
+      AWS_DEPLOY_ROLE_ARN: ${AWS_DEPLOY_ROLE_ARN:-}
+      AWS_ARTIFACT_BUCKET: ${AWS_ARTIFACT_BUCKET:-}
+      AWS_SITE_BUCKET: ${AWS_SITE_BUCKET:-}
+      AWS_SITE_PREFIX: ${AWS_SITE_PREFIX:-sites}
+      AWS_DYNAMODB_TABLE: ${AWS_DYNAMODB_TABLE:-}
+      AWS_DEPLOY_NAMESPACE: ${AWS_DEPLOY_NAMESPACE:-zero-devops}
+      AWS_ECR_REPOSITORY_PREFIX: ${AWS_ECR_REPOSITORY_PREFIX:-apps}
+      AWS_ECR_REGISTRY_HOST: ${AWS_ECR_REGISTRY_HOST:-}
+      AWS_CLOUDFRONT_BINDINGS: ${AWS_CLOUDFRONT_BINDINGS:-}
+      AWS_ALB_LISTENER_ARN: ${AWS_ALB_LISTENER_ARN:-}
+      AWS_VPC_ID: ${AWS_VPC_ID:-}
+      AWS_ALB_PREFIX: ${AWS_ALB_PREFIX:-zero-devops}
+      AWS_BASE_DOMAIN: ${AWS_BASE_DOMAIN:-}
+      AWS_ALB_PORT: ${AWS_ALB_PORT:-8080}
+      AWS_ECS_CLUSTER_ARN: ${AWS_ECS_CLUSTER_ARN:-}
+      AWS_ECS_EXECUTION_ROLE_ARN: ${AWS_ECS_EXECUTION_ROLE_ARN:-}
+      AWS_ECS_TASK_ROLE_ARN: ${AWS_ECS_TASK_ROLE_ARN:-}
+      AWS_ECS_LOG_GROUP: ${AWS_ECS_LOG_GROUP:-/zero-devops/apps}
+      AWS_ECS_CONTAINER_NAME: ${AWS_ECS_CONTAINER_NAME:-app}
+      AWS_ECS_CONTAINER_PORT: ${AWS_ECS_CONTAINER_PORT:-8080}
+      AWS_ECS_SUBNETS: ${AWS_ECS_SUBNETS:-}
+      AWS_ECS_SECURITY_GROUPS: ${AWS_ECS_SECURITY_GROUPS:-}
+      AWS_ECS_ASSIGN_PUBLIC_IP: ${AWS_ECS_ASSIGN_PUBLIC_IP:-false}
       APP_ENV: ${APP_ENV:-development}
       MAX_RETRIES_COUNT: ${MAX_RETRIES_COUNT:-3}
     extra_hosts:
@@ -50,6 +73,25 @@ services:
     volumes:
       - buildah_storage:/var/lib/containers
     restart: unless-stopped
+
+  localstack:
+    image: localstack/localstack:4.3.0
+    profiles: [aws-emulator]
+    environment:
+      SERVICES: s3,dynamodb,sts,iam
+      AWS_DEFAULT_REGION: ${AWS_REGION:-us-east-1}
+      PERSISTENCE: "1"
+    ports:
+      - "${LOCALSTACK_PORT:-4566}:4566"
+    volumes:
+      - localstack_data:/var/lib/localstack
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ./localstack/init/ready.d:/etc/localstack/init/ready.d:ro
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:4566/_localstack/health"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
 
   rabbitmq:
     image: rabbitmq:3-management-alpine
@@ -69,3 +111,4 @@ services:
 volumes:
   worker_pgdata:
   buildah_storage:
+  localstack_data:

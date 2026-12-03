@@ -4,8 +4,11 @@ package worker
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 
+	awsdomain "Zero_Devops/worker_server/internal/awsdeployment/domain"
+	"Zero_Devops/worker_server/internal/deploymentqueue"
 	"Zero_Devops/worker_server/internal/deployments"
 	"Zero_Devops/worker_server/internal/deployments/contract"
 	"Zero_Devops/worker_server/internal/domain"
@@ -17,10 +20,16 @@ import (
 	"go.uber.org/zap"
 )
 
+type deploymentCoordinator interface {
+	DeployWithAdmission(context.Context, deploymentqueue.RequestV1, func() error) (awsdomain.Release, error)
+}
+
 type workerUsecase struct {
 	queueClient        domain.QueueUsecase
 	repo               domain.DeploymentRepository
-	artifactUploader   domain.UploadUsecase
+	staticPublisher    domain.StaticArtifactPublisher
+	imagePublisher     domain.ImageArtifactPublisher
+	coordinator        deploymentCoordinator
 	credentialProvider domain.CloneCredentialProvider
 }
 
@@ -28,36 +37,47 @@ type workerUsecase struct {
 func NewWorkerUsecase(
 	queueClient domain.QueueUsecase,
 	repo domain.DeploymentRepository,
-	artifactUploader domain.UploadUsecase,
+	staticPublisher domain.StaticArtifactPublisher,
+	imagePublisher domain.ImageArtifactPublisher,
+	coordinator deploymentCoordinator,
 	credentialProvider domain.CloneCredentialProvider,
 ) domain.WorkerUsecase {
 	return &workerUsecase{
 		queueClient:        queueClient,
 		repo:               repo,
-		artifactUploader:   artifactUploader,
+		staticPublisher:    staticPublisher,
+		imagePublisher:     imagePublisher,
+		coordinator:        coordinator,
 		credentialProvider: credentialProvider,
 	}
 }
 
-func decodeBuildDelivery(msg amqp.Delivery) (contract.BuildRequestV1, contract.BuildRequestV2, error) {
+func decodeBuildDelivery(msg amqp.Delivery) (contract.BuildRequestV1, contract.BuildRequestV2, contract.BuildRequestV3, error) {
 	var version struct {
 		Version int `json:"version"`
 	}
 	if err := json.Unmarshal(msg.Body, &version); err != nil {
-		return contract.BuildRequestV1{}, contract.BuildRequestV2{}, err
+		return contract.BuildRequestV1{}, contract.BuildRequestV2{}, contract.BuildRequestV3{}, err
+	}
+	if version.Version == contract.VersionV3 {
+		request, err := contract.DecodeV3(msg.Body)
+		if err == nil {
+			err = contract.ValidateMetadataV3(request, msg.ContentType, msg.MessageId, msg.CorrelationId, msg.Headers)
+		}
+		return request.BuildRequestV1, contract.BuildRequestV2{}, request, err
 	}
 	if version.Version == contract.VersionV2 {
 		request, err := contract.DecodeV2(msg.Body)
 		if err == nil {
 			err = contract.ValidateMetadataV2(request, msg.ContentType, msg.MessageId, msg.CorrelationId, msg.Headers)
 		}
-		return request.BuildRequestV1, request, err
+		return request.BuildRequestV1, request, contract.BuildRequestV3{}, err
 	}
 	request, err := contract.DecodeV1(msg.Body)
 	if err == nil {
 		err = contract.ValidateMetadata(request, msg.ContentType, msg.MessageId, msg.CorrelationId, msg.Headers)
 	}
-	return request, contract.BuildRequestV2{}, err
+	return request, contract.BuildRequestV2{}, contract.BuildRequestV3{}, err
 }
 
 // StartWorker starts consuming deploy jobs from RabbitMQ and processing them.
@@ -85,10 +105,20 @@ func (w *workerUsecase) StartWorker(baseLogger *zap.Logger) error {
 		return err
 	}
 
+	deploymentChannel, deploymentDeliveries, err := w.queueClient.ConsumeDeploymentRequests(1)
+	if err != nil {
+		return fmt.Errorf("register deployment consumer: %w", err)
+	}
+	if w.coordinator == nil {
+		_ = deploymentChannel.Close()
+		return errors.New("deployment coordinator is not configured")
+	}
 	baseLogger.Info("Worker consumer registered. Listening for 'deploy.jobs' messages on RabbitMQ...")
+	go w.runOutboxDispatcher(baseLogger)
+	go w.runDeploymentConsumer(deploymentDeliveries, baseLogger)
 
 	for msg := range msgs {
-		request, requestV2, err := decodeBuildDelivery(msg)
+		request, requestV2, requestV3, err := decodeBuildDelivery(msg)
 		if err != nil {
 			// requeue=false invokes the established deploy.jobs DLQ policy. Never
 			// interpret malformed/legacy requests as the former job shape.
@@ -99,13 +129,18 @@ func (w *workerUsecase) StartWorker(baseLogger *zap.Logger) error {
 			continue
 		}
 		job := domain.DeployJob{
-			DeploymentID: request.DeploymentID,
-			CloneURL:     request.CloneURL,
-			CommitSHA:    request.CommitSHA,
-			RetryCount:   request.RetryCount,
-			RequestID:    request.CorrelationID,
-			WorkingDir:   request.Configuration.WorkingDir,
-			Dockerfile:   requestV2.Dockerfile != nil && *requestV2.Dockerfile,
+			DeploymentID:    request.DeploymentID,
+			ContractVersion: request.Version,
+			ProjectID:       request.ProjectID,
+			Generation:      request.Generation,
+			BuildNumber:     requestV3.BuildNumber,
+			AWSProjectKey:   requestV3.AWSProjectKey,
+			CloneURL:        request.CloneURL,
+			CommitSHA:       request.CommitSHA,
+			RetryCount:      request.RetryCount,
+			RequestID:       request.CorrelationID,
+			WorkingDir:      request.Configuration.WorkingDir,
+			Dockerfile:      requestV2.Dockerfile != nil && *requestV2.Dockerfile || requestV3.Dockerfile != nil && *requestV3.Dockerfile,
 		}
 
 		logger := baseLogger.With(zap.String("request_id", job.RequestID))
@@ -114,10 +149,37 @@ func (w *workerUsecase) StartWorker(baseLogger *zap.Logger) error {
 		logger.Info("received deploy job message", zap.Uint64("delivery_tag", msg.DeliveryTag))
 
 		credential, credentialErr := w.credentialProvider.GetCloneCredential(ctx, job.DeploymentID)
+		var artifact *domain.BuildArtifact
 		if credentialErr != nil {
 			err = fmt.Errorf("get clone credential: %w", credentialErr)
 		} else {
-			err = deployments.ProcessDeployment(ctx, w.repo, job, credential, w.artifactUploader, w.queueClient, job.RetryCount, logger)
+			artifact, err = deployments.ProcessDeployment(ctx, w.repo, job, credential, w.staticPublisher, w.imagePublisher, w.queueClient, job.RetryCount, logger)
+		}
+		if err == nil {
+			if artifact == nil {
+				err = errors.New("build completed without an artifact reference")
+			} else {
+				request := deploymentqueue.RequestV1{
+					Version: deploymentqueue.VersionV1, DeploymentID: job.DeploymentID,
+					ProjectKey: artifact.ProjectKey, BuildNumber: artifact.BuildNumber, Generation: artifact.Generation,
+				}
+				switch artifact.Type {
+				case domain.BuildArtifactStatic:
+					request.Type, request.ArtifactKey = deploymentqueue.TypeStatic, artifact.ArtifactKey
+				case domain.BuildArtifactDynamic:
+					request.Type, request.ImageDigest = deploymentqueue.TypeDynamic, artifact.ImageDigest
+				default:
+					err = fmt.Errorf("unknown build artifact type %q", artifact.Type)
+				}
+				if err == nil {
+					publication, encodeErr := deploymentqueue.Publishing(request)
+					if encodeErr != nil {
+						err = encodeErr
+					} else {
+						err = w.repo.CompleteBuildAndQueueDeployment(ctx, job.DeploymentID, *artifact, publication.Body)
+					}
+				}
+			}
 		}
 
 		maxRetriesCount := viper.GetInt("MAX_RETRIES_COUNT")
@@ -148,10 +210,14 @@ func (w *workerUsecase) StartWorker(baseLogger *zap.Logger) error {
 			} else {
 				// Keep the accepted wire version and build selection on retries.
 				var publishErr error
-				if request.Version == contract.VersionV2 {
+				switch request.Version {
+				case contract.VersionV3:
+					requestV3.RetryCount = request.RetryCount
+					publishErr = w.queueClient.PublishBuildRequestV3(requestV3)
+				case contract.VersionV2:
 					requestV2.RetryCount = request.RetryCount
 					publishErr = w.queueClient.PublishBuildRequestV2(requestV2)
-				} else {
+				default:
 					publishErr = w.queueClient.PublishBuildRequest(request)
 				}
 				if publishErr != nil {
