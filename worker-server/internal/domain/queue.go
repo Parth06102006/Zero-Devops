@@ -21,6 +21,7 @@ type DeployJob struct {
 	RetryCount   int    `json:"retry_count"`
 	RequestID    string `json:"request_id"`
 	WorkingDir   string `json:"working_dir,omitempty"`
+	Dockerfile   bool   `json:"dockerfile,omitempty"`
 }
 
 // DeployStatusMessage represents a status update for a deployment.
@@ -38,5 +39,6 @@ type QueueUsecase interface {
 	SetUpQueues() error
 	PublishJob(job DeployJob) error
 	PublishBuildRequest(request contract.BuildRequestV1) error
+	PublishBuildRequestV2(request contract.BuildRequestV2) error
 	PublishStatusUpdate(status DeployStatusMessage) error
 }

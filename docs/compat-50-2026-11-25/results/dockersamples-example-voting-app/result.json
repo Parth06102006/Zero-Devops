@@ -1,0 +1,27 @@
+{
+  "name": "dockersamples-example-voting-app",
+  "repo": "dockersamples/example-voting-app",
+  "sha": "63e9150ca17af4ed05880d4245e486481f73fcb4",
+  "group": "new",
+  "started": "2026-11-25T17:08:27.754102+00:00",
+  "success": false,
+  "worker_seconds": 22.350044996012002,
+  "rx_bytes": 45616117,
+  "tx_bytes": 151238,
+  "archive_bytes": 137756672,
+  "build_export_seconds": 22.194186893,
+  "context": "/tmp/src/vote",
+  "framework": "python",
+  "manager": "pip",
+  "stage": "built",
+  "image_cmd": [
+    "python",
+    "main.py"
+  ],
+  "local": null,
+  "cross": null,
+  "port": null,
+  "listeners": [],
+  "outcome": "startup-no-listener",
+  "finished": "2026-11-25T17:08:53.435301+00:00"
+}

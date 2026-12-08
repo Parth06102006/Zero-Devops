@@ -1,0 +1,26 @@
+{
+  "name": "hashicorp-http-echo",
+  "repo": "hashicorp/http-echo",
+  "sha": "767bbd9c3d1905acb04891d5c5e208de17b34a71",
+  "group": "new",
+  "started": "2026-11-25T17:01:35.419921+00:00",
+  "success": false,
+  "worker_seconds": 59.48896187200444,
+  "rx_bytes": 74870395,
+  "tx_bytes": 124547,
+  "archive_bytes": 14933504,
+  "build_export_seconds": 59.303488497000004,
+  "context": "/tmp/src",
+  "framework": "go",
+  "manager": "npm",
+  "stage": "built",
+  "image_cmd": [
+    "/app/app"
+  ],
+  "local": null,
+  "cross": null,
+  "port": null,
+  "listeners": [],
+  "outcome": "startup-no-listener",
+  "finished": "2026-11-25T17:02:38.137029+00:00"
+}

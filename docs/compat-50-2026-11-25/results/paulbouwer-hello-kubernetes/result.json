@@ -1,0 +1,52 @@
+{
+  "name": "paulbouwer-hello-kubernetes",
+  "repo": "paulbouwer/hello-kubernetes",
+  "sha": "058cab182355cba0c2ec10afe61c69d9f0ddb6e8",
+  "group": "new",
+  "started": "2026-11-25T17:08:54.888933+00:00",
+  "success": true,
+  "worker_seconds": 23.64901063698926,
+  "rx_bytes": 67233467,
+  "tx_bytes": 260913,
+  "archive_bytes": 198589440,
+  "build_export_seconds": 23.440771043,
+  "context": "/tmp/src/src/app",
+  "framework": "node",
+  "manager": "npm",
+  "stage": "built",
+  "image_cmd": [
+    "docker-entrypoint.sh",
+    "npm",
+    "start"
+  ],
+  "local": {
+    "ok": true,
+    "port": 8080,
+    "status": 200,
+    "curl_rc": 0,
+    "seconds": 0.083633,
+    "ttfb_seconds": 0.083592,
+    "bytes": 682,
+    "effective": "http://127.0.0.1:8080/",
+    "sha256": "fe4ce7b223ddab82c4154c89e7ac40ef49f24261f2735588054483c27578b125",
+    "marker": true
+  },
+  "cross": {
+    "ok": true,
+    "port": 8080,
+    "status": 200,
+    "curl_rc": 0,
+    "seconds": 0.007251,
+    "ttfb_seconds": 0.007186,
+    "bytes": 682,
+    "effective": "http://zd50-dd5fe43-case:8080/",
+    "sha256": "fe4ce7b223ddab82c4154c89e7ac40ef49f24261f2735588054483c27578b125",
+    "marker": true
+  },
+  "port": 8080,
+  "listeners": [
+    8080
+  ],
+  "outcome": "http-pass",
+  "finished": "2026-11-25T17:09:23.599401+00:00"
+}

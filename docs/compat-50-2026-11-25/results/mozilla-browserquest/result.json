@@ -1,0 +1,19 @@
+{
+  "name": "mozilla-browserquest",
+  "repo": "mozilla/BrowserQuest",
+  "sha": "af32d247cac3495ca430d0effbb88dd5f3250b2c",
+  "group": "new",
+  "started": "2026-11-25T17:40:40.635002+00:00",
+  "success": false,
+  "worker_seconds": 17.861663741001394,
+  "rx_bytes": 63727643,
+  "tx_bytes": 167071,
+  "build_export_seconds": 17.438770281,
+  "context": "/tmp/src",
+  "error": "exit status 1",
+  "framework": "node",
+  "manager": "npm",
+  "stage": "image-build",
+  "outcome": "build-failed",
+  "finished": "2026-11-25T17:41:01.034012+00:00"
+}

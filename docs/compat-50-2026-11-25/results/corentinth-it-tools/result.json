@@ -1,0 +1,15 @@
+{
+  "name": "corentinth-it-tools",
+  "repo": "CorentinTh/it-tools",
+  "sha": "d505845f918e946ec300af7b36efc107e2f66e9e",
+  "group": "new",
+  "started": "2026-11-25T17:27:55.585806+00:00",
+  "success": false,
+  "worker_seconds": 0.2417284910043236,
+  "rx_bytes": 0,
+  "tx_bytes": 0,
+  "error": ".nvmrc must pin a numeric Node 20, 22, or 24 version",
+  "stage": "prepare",
+  "outcome": "prepare-failed",
+  "finished": "2026-11-25T17:27:57.518811+00:00"
+}

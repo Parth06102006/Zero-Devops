@@ -16,6 +16,7 @@ type BuildConfiguration struct {
 	Executable           string   `json:"executable"`
 	Args                 []string `json:"args"`
 	WorkingDir           string   `json:"working_dir"`
+	Dockerfile           bool     `json:"dockerfile,omitempty"`
 	ScannerPolicyVersion string   `json:"scanner_policy_version"`
 }
 

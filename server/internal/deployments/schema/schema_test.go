@@ -37,6 +37,37 @@ func TestSchemaCompiles(t *testing.T) {
 	compileSchema(t)
 }
 
+func TestOptedInOutboxPayloadConformsToV2(t *testing.T) {
+	v2, err := jsonschema.Compile("../../../../schemas/deploy-jobs-v2.schema.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, fixture := range []string{"valid-manual.json", "valid-webhook-push.json"} {
+		t.Run(fixture, func(t *testing.T) {
+			//nolint:gosec // Fixture names are constants, not request data.
+			raw, err := os.ReadFile(filepath.Join(fixturesRel, fixture))
+			if err != nil {
+				t.Fatal(err)
+			}
+			req, err := contract.DecodeV1(raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			version, body, err := contract.EncodeOutbox(req, true)
+			if err != nil || version != contract.VersionV2 {
+				t.Fatalf("outbox version %d: %v", version, err)
+			}
+			var doc any
+			if err := json.Unmarshal(body, &doc); err != nil {
+				t.Fatal(err)
+			}
+			if err := v2.Validate(doc); err != nil {
+				t.Fatalf("V2 payload rejected by shared schema: %v", err)
+			}
+		})
+	}
+}
+
 func TestFixturesConformToSharedSchema(t *testing.T) {
 	schema := compileSchema(t)
 

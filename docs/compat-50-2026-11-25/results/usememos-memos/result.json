@@ -1,0 +1,19 @@
+{
+  "name": "usememos-memos",
+  "repo": "usememos/memos",
+  "sha": "1656ef0d66afbf33af87c1fe0470d3960beaf46a",
+  "group": "new",
+  "started": "2026-11-25T17:34:38.847103+00:00",
+  "success": false,
+  "worker_seconds": 119.5512079410255,
+  "rx_bytes": 298459011,
+  "tx_bytes": 2198581,
+  "build_export_seconds": 119.369264257,
+  "context": "/tmp/src",
+  "error": "exit status 1",
+  "framework": "go",
+  "manager": "npm",
+  "stage": "image-build",
+  "outcome": "build-failed",
+  "finished": "2026-11-25T17:36:39.942587+00:00"
+}

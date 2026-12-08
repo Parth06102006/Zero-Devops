@@ -1,0 +1,55 @@
+{
+  "name": "fastapi-template-frontend",
+  "repo": "tiangolo/full-stack-fastapi-template",
+  "sha": "77e550a73bb49dd2967622c5ed11bf7a49603c93",
+  "group": "retest",
+  "started": "2026-11-25T16:48:18.967359+00:00",
+  "success": true,
+  "worker_seconds": 98.77467462501954,
+  "rx_bytes": 467769062,
+  "tx_bytes": 1101240,
+  "archive_bytes": 189039104,
+  "build_export_seconds": 98.580974492,
+  "context": "/tmp/src",
+  "framework": "vite",
+  "manager": "bun",
+  "stage": "built",
+  "image_cmd": [
+    "docker-entrypoint.sh",
+    "serve",
+    "-s",
+    "dist",
+    "-l",
+    "4173"
+  ],
+  "local": {
+    "ok": true,
+    "port": 4173,
+    "status": 200,
+    "curl_rc": 0,
+    "seconds": 0.173463,
+    "ttfb_seconds": 0.173383,
+    "bytes": 1121,
+    "effective": "http://127.0.0.1:4173/",
+    "sha256": "b4498591bd97b1754cec8d7422b2ee06572668402fc40e9ee5f7df30eedfc08b",
+    "marker": true
+  },
+  "cross": {
+    "ok": true,
+    "port": 4173,
+    "status": 200,
+    "curl_rc": 0,
+    "seconds": 0.012461,
+    "ttfb_seconds": 0.012402,
+    "bytes": 1121,
+    "effective": "http://zd50-dd5fe43-case:4173/",
+    "sha256": "b4498591bd97b1754cec8d7422b2ee06572668402fc40e9ee5f7df30eedfc08b",
+    "marker": true
+  },
+  "port": 4173,
+  "listeners": [
+    4173
+  ],
+  "outcome": "http-pass",
+  "finished": "2026-11-25T16:50:02.653234+00:00"
+}

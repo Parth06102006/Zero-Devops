@@ -1,0 +1,15 @@
+{
+  "name": "gabrielecirulli-2048",
+  "repo": "gabrielecirulli/2048",
+  "sha": "478b6ec346e3787f589e4af751378d06ded4cbbc",
+  "group": "new",
+  "started": "2026-11-25T17:38:59.512680+00:00",
+  "success": false,
+  "worker_seconds": 0.19917746397550218,
+  "rx_bytes": 0,
+  "tx_bytes": 42,
+  "error": "no framework detected",
+  "stage": "prepare",
+  "outcome": "prepare-failed",
+  "finished": "2026-11-25T17:39:01.122259+00:00"
+}

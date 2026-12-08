@@ -9,16 +9,21 @@
 package contract
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"regexp"
 
 	amqp "github.com/rabbitmq/amqp091-go"
 )
 
-// VersionV1 is the deploy.jobs message contract version implemented here.
-const VersionV1 = 1
+// VersionV1 remains immutable; V2 adds an explicit Dockerfile opt-in.
+const (
+	VersionV1 = 1
+	VersionV2 = 2
+)
 
 // HeaderVersion is the AMQP header key that carries the contract version. It is
 // an advisory routing aid; the body "version" field is authoritative.
@@ -26,6 +31,7 @@ const HeaderVersion = "x-contract-version"
 
 // ContentTypeJSON is the AMQP Content-Type for deploy.jobs message bodies.
 const ContentTypeJSON = "application/json"
+const contentEncodingUTF8 = "utf-8"
 
 // Trigger values for a build request.
 const (
@@ -53,6 +59,13 @@ type BuildRequestV1 struct {
 	RetryCount     int           `json:"retry_count"`
 	CorrelationID  string        `json:"correlation_id"`
 	Configuration  Configuration `json:"configuration"`
+}
+
+// BuildRequestV2 preserves the V1 fields while adding an explicit Dockerfile opt-in.
+// V1 remains accepted and unchanged during the compatibility window.
+type BuildRequestV2 struct {
+	BuildRequestV1
+	Dockerfile *bool `json:"dockerfile"`
 }
 
 // Configuration is the approved, policy-validated build configuration snapshot.
@@ -105,6 +118,36 @@ func (b BuildRequestV1) Validate() error {
 	return nil
 }
 
+// Validate enforces V2 without weakening the immutable V1 field constraints.
+func (b BuildRequestV2) Validate() error {
+	if b.Version != VersionV2 {
+		return fmt.Errorf("unsupported deploy.jobs version %d (want %d)", b.Version, VersionV2)
+	}
+	if b.Dockerfile == nil {
+		return errors.New("dockerfile is required for V2")
+	}
+	v1 := b.BuildRequestV1
+	v1.Version = VersionV1
+	return v1.Validate()
+}
+
+// DecodeV2 decodes and validates a deploy.jobs V2 message body.
+func DecodeV2(body []byte) (BuildRequestV2, error) {
+	var req BuildRequestV2
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&req); err != nil {
+		return BuildRequestV2{}, fmt.Errorf("decode deploy.jobs V2 body: %w", err)
+	}
+	if !errors.Is(decoder.Decode(new(json.RawMessage)), io.EOF) {
+		return BuildRequestV2{}, errors.New("unexpected data after deploy.jobs V2 body")
+	}
+	if err := req.Validate(); err != nil {
+		return BuildRequestV2{}, err
+	}
+	return req, nil
+}
+
 // DecodeV1 decodes and validates a deploy.jobs V1 message body. Malformed or
 // unsupported messages return an error so callers can reject them (route to the
 // DLQ) instead of falling back to legacy behavior.
@@ -145,6 +188,39 @@ func ValidateMetadata(req BuildRequestV1, contentType, messageID, correlationID 
 	return nil
 }
 
+// ValidateMetadataV2 checks the V2 envelope against the immutable body.
+func ValidateMetadataV2(req BuildRequestV2, contentType, messageID, correlationID string, headers amqp.Table) error {
+	v1 := req.BuildRequestV1
+	if err := ValidateMetadata(v1, contentType, messageID, correlationID, nil); err != nil {
+		return err
+	}
+	if headers != nil {
+		if h, ok := headers[HeaderVersion]; ok && h != nil {
+			v, ok := h.(int32)
+			if !ok || int(v) != VersionV2 {
+				return fmt.Errorf("header %s must be int32(%d)", HeaderVersion, VersionV2)
+			}
+		}
+	}
+	return nil
+}
+
+// PublishingV2 builds the AMQP envelope for a validated V2 request.
+func PublishingV2(req BuildRequestV2) (amqp.Publishing, error) {
+	if err := req.Validate(); err != nil {
+		return amqp.Publishing{}, err
+	}
+	body, err := json.Marshal(req)
+	if err != nil {
+		return amqp.Publishing{}, fmt.Errorf("marshal deploy.jobs V2 request: %w", err)
+	}
+	return amqp.Publishing{
+		ContentType: ContentTypeJSON, ContentEncoding: contentEncodingUTF8, DeliveryMode: amqp.Persistent,
+		MessageId: req.EventID, CorrelationId: req.CorrelationID,
+		Headers: amqp.Table{HeaderVersion: int32(VersionV2)}, Body: body,
+	}, nil
+}
+
 // Publishing builds the AMQP envelope for a validated V1 request.
 func Publishing(req BuildRequestV1) (amqp.Publishing, error) {
 	if err := req.Validate(); err != nil {
@@ -156,7 +232,7 @@ func Publishing(req BuildRequestV1) (amqp.Publishing, error) {
 	}
 	return amqp.Publishing{
 		ContentType:     ContentTypeJSON,
-		ContentEncoding: "utf-8",
+		ContentEncoding: contentEncodingUTF8,
 		DeliveryMode:    amqp.Persistent,
 		MessageId:       req.EventID,
 		CorrelationId:   req.CorrelationID,

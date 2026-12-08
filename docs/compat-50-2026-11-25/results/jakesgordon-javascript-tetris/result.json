@@ -1,0 +1,15 @@
+{
+  "name": "jakesgordon-javascript-tetris",
+  "repo": "jakesgordon/javascript-tetris",
+  "sha": "e5c0c42f7dac0f3514a55eff656c6e22e95d68ed",
+  "group": "new",
+  "started": "2026-11-25T17:48:25.620353+00:00",
+  "success": false,
+  "worker_seconds": 0.2102962219796609,
+  "rx_bytes": 0,
+  "tx_bytes": 0,
+  "error": "no framework detected",
+  "stage": "prepare",
+  "outcome": "prepare-failed",
+  "finished": "2026-11-25T17:48:27.016225+00:00"
+}

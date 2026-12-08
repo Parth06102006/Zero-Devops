@@ -1,0 +1,55 @@
+{
+  "name": "shlinkio-shlink-web-client",
+  "repo": "shlinkio/shlink-web-client",
+  "sha": "249050fb4d4976917adf6fab94c5b02f70beec86",
+  "group": "new",
+  "started": "2026-11-25T17:52:22.365950+00:00",
+  "success": true,
+  "worker_seconds": 74.60322987599648,
+  "rx_bytes": 154719793,
+  "tx_bytes": 893455,
+  "archive_bytes": 189762560,
+  "build_export_seconds": 74.368323378,
+  "context": "/tmp/src",
+  "framework": "vite",
+  "manager": "npm",
+  "stage": "built",
+  "image_cmd": [
+    "docker-entrypoint.sh",
+    "serve",
+    "-s",
+    "build",
+    "-l",
+    "4173"
+  ],
+  "local": {
+    "ok": true,
+    "port": 4173,
+    "status": 200,
+    "curl_rc": 0,
+    "seconds": 0.089073,
+    "ttfb_seconds": 0.088953,
+    "bytes": 6238,
+    "effective": "http://127.0.0.1:4173/",
+    "sha256": "82f174f4d4f58e4e9b4f1f815443b6753b66ce74e7279a0db475a2e958f60d6b",
+    "marker": true
+  },
+  "cross": {
+    "ok": true,
+    "port": 4173,
+    "status": 200,
+    "curl_rc": 0,
+    "seconds": 0.010081,
+    "ttfb_seconds": 0.009926,
+    "bytes": 6238,
+    "effective": "http://zd50-dd5fe43-case:4173/",
+    "sha256": "82f174f4d4f58e4e9b4f1f815443b6753b66ce74e7279a0db475a2e958f60d6b",
+    "marker": true
+  },
+  "port": 4173,
+  "listeners": [
+    4173
+  ],
+  "outcome": "http-pass",
+  "finished": "2026-11-25T17:53:41.886273+00:00"
+}

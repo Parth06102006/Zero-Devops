@@ -1,0 +1,55 @@
+{
+  "name": "bastienwirtz-homer",
+  "repo": "bastienwirtz/homer",
+  "sha": "b3f7fd87813ce4ea9c4ab91f9ffdca81c7e19db2",
+  "group": "new",
+  "started": "2026-11-25T17:29:34.834655+00:00",
+  "success": true,
+  "worker_seconds": 77.77189754901337,
+  "rx_bytes": 142326344,
+  "tx_bytes": 1018128,
+  "archive_bytes": 189796352,
+  "build_export_seconds": 77.572901781,
+  "context": "/tmp/src",
+  "framework": "vite",
+  "manager": "pnpm",
+  "stage": "built",
+  "image_cmd": [
+    "docker-entrypoint.sh",
+    "serve",
+    "-s",
+    "dist",
+    "-l",
+    "4173"
+  ],
+  "local": {
+    "ok": true,
+    "port": 4173,
+    "status": 200,
+    "curl_rc": 0,
+    "seconds": 0.099102,
+    "ttfb_seconds": 0.099056,
+    "bytes": 819,
+    "effective": "http://127.0.0.1:4173/",
+    "sha256": "5b8088da4e14bf12c4df85ff285cb3895fac5386d67a9712ed040f7e15b89fea",
+    "marker": true
+  },
+  "cross": {
+    "ok": true,
+    "port": 4173,
+    "status": 200,
+    "curl_rc": 0,
+    "seconds": 0.008135,
+    "ttfb_seconds": 0.008093,
+    "bytes": 819,
+    "effective": "http://zd50-dd5fe43-case:4173/",
+    "sha256": "5b8088da4e14bf12c4df85ff285cb3895fac5386d67a9712ed040f7e15b89fea",
+    "marker": true
+  },
+  "port": 4173,
+  "listeners": [
+    4173
+  ],
+  "outcome": "http-pass",
+  "finished": "2026-11-25T17:30:57.377497+00:00"
+}

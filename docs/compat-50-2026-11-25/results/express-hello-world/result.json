@@ -1,0 +1,28 @@
+{
+  "name": "express-hello-world",
+  "repo": "expressjs/express",
+  "sha": "43fca52d28a422c8be48fd489cbd4f2d6152bab6",
+  "group": "retest",
+  "started": "2026-11-25T16:47:21.702058+00:00",
+  "success": false,
+  "worker_seconds": 50.60377710100147,
+  "rx_bytes": 74432155,
+  "tx_bytes": 366046,
+  "archive_bytes": 230401536,
+  "build_export_seconds": 50.426914342,
+  "context": "/tmp/src",
+  "framework": "node",
+  "manager": "npm",
+  "stage": "built",
+  "image_cmd": [
+    "docker-entrypoint.sh",
+    "npm",
+    "start"
+  ],
+  "local": null,
+  "cross": null,
+  "port": null,
+  "listeners": [],
+  "outcome": "startup-no-listener",
+  "finished": "2026-11-25T16:48:16.307677+00:00"
+}

@@ -76,6 +76,34 @@ func TestValidate_RejectsInvalid(t *testing.T) {
 	}
 }
 
+func TestV2DockerfileOptInRoundTrip(t *testing.T) {
+	base := validRequest()
+	base.Version = VersionV2
+	dockerfile := true
+	request := BuildRequestV2{BuildRequestV1: base, Dockerfile: &dockerfile}
+	publishing, err := PublishingV2(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := DecodeV2(append(append([]byte(nil), publishing.Body...), []byte(` {}`)...)); err == nil {
+		t.Fatal("V2 accepted trailing JSON")
+	}
+	got, err := DecodeV2(publishing.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Dockerfile == nil || !*got.Dockerfile || got.Version != VersionV2 {
+		t.Fatalf("decoded request = %+v", got)
+	}
+	if err := ValidateMetadataV2(got, publishing.ContentType, publishing.MessageId, publishing.CorrelationId, publishing.Headers); err != nil {
+		t.Fatal(err)
+	}
+	got.Version = VersionV1
+	if err := got.Validate(); err == nil {
+		t.Fatal("V2 accepted V1 version")
+	}
+}
+
 func TestDecodeV1_RoundTrip(t *testing.T) {
 	req := validRequest()
 	body, err := json.Marshal(req)

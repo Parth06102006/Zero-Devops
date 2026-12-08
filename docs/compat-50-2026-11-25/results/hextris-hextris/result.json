@@ -1,0 +1,15 @@
+{
+  "name": "hextris-hextris",
+  "repo": "Hextris/hextris",
+  "sha": "3f4847dc8fd7dab3d1c87e6324b9159d92fbd396",
+  "group": "new",
+  "started": "2026-11-25T17:39:01.402680+00:00",
+  "success": false,
+  "worker_seconds": 0.18800139700761065,
+  "rx_bytes": 0,
+  "tx_bytes": 42,
+  "error": "no framework detected",
+  "stage": "prepare",
+  "outcome": "prepare-failed",
+  "finished": "2026-11-25T17:39:02.925709+00:00"
+}

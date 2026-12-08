@@ -265,23 +265,12 @@ func (o *Outbox) dispatchEvent(ctx context.Context, publisher confirmedPublisher
 		zap.String("deployment_id", event.DeploymentID),
 		zap.Int("attempt", event.AttemptCount))
 
-	// The current outbox contains deploy.jobs V1 payloads. Rejecting a wrong
-	// type/version here prevents silently sending a payload to the wrong queue.
+	// Reject unknown event types and validate the payload against its stored wire version.
 	if event.EventType != domain.WebhookBuildEventType {
 		err := fmt.Errorf("event type %q is not %q", event.EventType, domain.WebhookBuildEventType)
 		return o.failPoisonEvent(ctx, event, err)
 	}
-	if event.MessageVersion != contract.VersionV1 {
-		err := fmt.Errorf("message version %d is not supported", event.MessageVersion)
-		return o.failPoisonEvent(ctx, event, err)
-	}
-
-	request, err := contract.DecodeV1(event.Payload)
-	if err != nil {
-		return o.failPoisonEvent(ctx, event, err)
-	}
-
-	message, err := contract.Publishing(request)
+	message, err := contract.PublishingOutbox(event.MessageVersion, event.Payload)
 	if err != nil {
 		return o.failPoisonEvent(ctx, event, err)
 	}
@@ -331,7 +320,7 @@ func (o *Outbox) dispatchEvent(ctx context.Context, publisher confirmedPublisher
 	return nil
 }
 
-// failPoisonEvent records a payload that cannot become a valid V1 job. It is
+// failPoisonEvent records a payload that cannot become a valid deploy job. It is
 // retried immediately so the repository's normal attempt limit can move it to
 // dead_letter for inspection; retrying with a long transport backoff would not
 // make invalid bytes valid.
