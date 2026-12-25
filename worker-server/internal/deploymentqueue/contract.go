@@ -1,3 +1,4 @@
+// Package deploymentqueue defines the contract for queued deployment requests.
 package deploymentqueue
 
 import (
@@ -12,11 +13,17 @@ import (
 	amqp "github.com/rabbitmq/amqp091-go"
 )
 
+const contentTypeJSON = "application/json"
+
 const (
-	VersionV1     = 1
+	// VersionV1 identifies version one of the deployment queue contract.
+	VersionV1 = 1
+	// HeaderVersion is the AMQP header that carries the contract version.
 	HeaderVersion = "schema_version"
-	TypeStatic    = "static"
-	TypeDynamic   = "dynamic"
+	// TypeStatic identifies a static artifact request.
+	TypeStatic = "static"
+	// TypeDynamic identifies a container image request.
+	TypeDynamic = "dynamic"
 )
 
 var (
@@ -39,8 +46,10 @@ type RequestV1 struct {
 	ImageDigest  string `json:"image_digest,omitempty"`
 }
 
+// Validate checks the deployment request and its artifact identity.
 func (r RequestV1) Validate() error {
-	if r.Version != VersionV1 || !deploymentIDPattern.MatchString(r.DeploymentID) || !projectKeyPattern.MatchString(r.ProjectKey) || r.BuildNumber < 1 || r.Generation < 1 {
+	if r.Version != VersionV1 || !deploymentIDPattern.MatchString(r.DeploymentID) || !projectKeyPattern.MatchString(r.ProjectKey) ||
+		r.BuildNumber < 1 || r.Generation < 1 {
 		return errors.New("deployment request has invalid version, identity, build number or generation")
 	}
 	switch r.Type {
@@ -59,6 +68,7 @@ func (r RequestV1) Validate() error {
 	return nil
 }
 
+// DecodeV1 decodes and validates a version-one deployment request.
 func DecodeV1(body []byte) (RequestV1, error) {
 	var request RequestV1
 	decoder := json.NewDecoder(bytes.NewReader(body))
@@ -79,6 +89,7 @@ func DecodeV1(body []byte) (RequestV1, error) {
 	return request, nil
 }
 
+// Publishing constructs an AMQP publication for a deployment request.
 func Publishing(request RequestV1) (amqp.Publishing, error) {
 	if err := request.Validate(); err != nil {
 		return amqp.Publishing{}, err
@@ -88,14 +99,15 @@ func Publishing(request RequestV1) (amqp.Publishing, error) {
 		return amqp.Publishing{}, fmt.Errorf("encode deployment request: %w", err)
 	}
 	return amqp.Publishing{
-		ContentType: "application/json", DeliveryMode: amqp.Persistent,
+		ContentType: contentTypeJSON, DeliveryMode: amqp.Persistent,
 		MessageId: request.DeploymentID, CorrelationId: request.DeploymentID,
 		Headers: amqp.Table{HeaderVersion: int32(VersionV1)}, Body: body,
 	}, nil
 }
 
+// ValidateMetadata checks queue metadata against the deployment request.
 func ValidateMetadata(request RequestV1, contentType, messageID, correlationID string, headers amqp.Table) error {
-	if contentType != "application/json" || messageID != request.DeploymentID || correlationID != request.DeploymentID || headers == nil {
+	if contentType != contentTypeJSON || messageID != request.DeploymentID || correlationID != request.DeploymentID || headers == nil {
 		return errors.New("deployment request AMQP metadata does not match body")
 	}
 	version, ok := headers[HeaderVersion].(int32)
@@ -105,6 +117,7 @@ func ValidateMetadata(request RequestV1, contentType, messageID, correlationID s
 	return nil
 }
 
+// ParseArtifactKey validates and parses a content-addressed archive key.
 func ParseArtifactKey(key string) (string, string, error) {
 	matches := staticKeyPattern.FindStringSubmatch(strings.TrimSpace(key))
 	if len(matches) != 3 {

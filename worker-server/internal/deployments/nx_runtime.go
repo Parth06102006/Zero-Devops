@@ -28,7 +28,7 @@ func (o nxOptions) entry(root string) string {
 		return ""
 	}
 	out := o.OutputPath
-	if (out != "dist" && !strings.HasPrefix(out, "dist/")) || filepath.Clean(out) != out || !safeBuildPath.MatchString(out) {
+	if (out != outputDirDist && !strings.HasPrefix(out, "dist/")) || filepath.Clean(out) != out || !safeBuildPath.MatchString(out) {
 		return ""
 	}
 	return out + "/main.js"

@@ -30,7 +30,7 @@ type generationRows struct {
 func (c generationConnector) Connect(context.Context) (driver.Conn, error) {
 	return &generationConn{state: c.state}, nil
 }
-func (c generationConnector) Driver() driver.Driver { return generationDriver{state: c.state} }
+func (c generationConnector) Driver() driver.Driver { return generationDriver(c) }
 func (d generationDriver) Open(string) (driver.Conn, error) {
 	return &generationConn{state: d.state}, nil
 }
@@ -86,7 +86,11 @@ func (r *generationRows) Next(dest []driver.Value) error {
 func TestStoreManualBuildWithOutboxAdvancesZeroGeneration(t *testing.T) {
 	state := &generationDBState{}
 	db := sql.OpenDB(generationConnector{state: state})
-	defer db.Close()
+	t.Cleanup(func() {
+		if err := db.Close(); err != nil {
+			t.Errorf("close database: %v", err)
+		}
+	})
 	repo := NewPgSQLDeploymentRepository(db)
 	deployment := &domain.Deployment{
 		UserID: "user-01", RepoID: 34, CloneURL: "https://github.com/acme/web.git",

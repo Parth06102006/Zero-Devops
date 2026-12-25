@@ -261,15 +261,7 @@ func (d *deploymentUsecase) consumeStatusUpdate(ctx context.Context) error {
 func (d *deploymentUsecase) handleStatusMessage(ctx context.Context, ack statusAcknowledger, body []byte) {
 	log := zap.L()
 
-	var update deploymentStatusUpdate
-	err := json.Unmarshal(body, &update)
-	if err == nil {
-		metadataPresent := update.ProjectKey != "" || update.BuildNumber != 0 || update.Generation != 0
-		metadataInvalid := metadataPresent && (update.ProjectKey == "" || update.BuildNumber < 1 || update.Generation < 1)
-		if update.DeploymentID == "" || !isValidWorkerStatus(domain.DeploymentStatus(update.Status)) || metadataInvalid {
-			err = fmt.Errorf("invalid deployment identity metadata or status for %q", update.DeploymentID)
-		}
-	}
+	update, err := decodeDeploymentStatus(body)
 	if err != nil {
 		log.Warn("dead-lettering malformed deploy.status message (poison)", zap.Error(err))
 		if nackErr := ack.Nack(false, false); nackErr != nil {
@@ -345,6 +337,20 @@ func (d *deploymentUsecase) handleStatusMessage(ctx context.Context, ack statusA
 			log.Error("failed to nack exhausted deploy.status message", zap.Error(nackErr))
 		}
 	}
+}
+
+func decodeDeploymentStatus(body []byte) (deploymentStatusUpdate, error) {
+	var update deploymentStatusUpdate
+	if err := json.Unmarshal(body, &update); err != nil {
+		return update, err
+	}
+
+	metadataPresent := update.ProjectKey != "" || update.BuildNumber != 0 || update.Generation != 0
+	metadataInvalid := metadataPresent && (update.ProjectKey == "" || update.BuildNumber < 1 || update.Generation < 1)
+	if update.DeploymentID == "" || !isValidWorkerStatus(domain.DeploymentStatus(update.Status)) || metadataInvalid {
+		return update, fmt.Errorf("invalid deployment identity metadata or status for %q", update.DeploymentID)
+	}
+	return update, nil
 }
 
 // isValidWorkerStatus reports whether the status string is one the worker may

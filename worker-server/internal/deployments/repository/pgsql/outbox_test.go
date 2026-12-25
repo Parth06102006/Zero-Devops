@@ -1,6 +1,7 @@
 package pgsql
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"strings"
@@ -29,7 +30,7 @@ func TestCompleteBuildAndQueueDeploymentCommitsArtifactAndOutboxTogether(t *test
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 	artifact := domain.BuildArtifact{Type: domain.BuildArtifactStatic, ArtifactKey: "artifacts/proj-abc/sha256-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.tar.gz", SHA256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", BuildNumber: 8, ProjectKey: "proj-abc", Generation: 12}
 	payload := payloadForArtifact("dep-01", artifact)
 	mock.ExpectBegin()
@@ -52,7 +53,7 @@ func TestCompleteBuildAndQueueDeploymentRollsBackConflictingRetry(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 	artifact := domain.BuildArtifact{Type: domain.BuildArtifactDynamic, ImageDigest: "sha256:" + strings.Repeat("b", 64), BuildNumber: 8, ProjectKey: "proj-abc", Generation: 12}
 	payload := payloadForArtifact("dep-01", artifact)
 	mock.ExpectBegin()
@@ -75,7 +76,7 @@ func TestCompleteBuildAndQueueDeploymentRejectsMismatchedPayloadBeforeTransactio
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 	artifact := domain.BuildArtifact{Type: domain.BuildArtifactDynamic, ImageDigest: "sha256:" + strings.Repeat("b", 64), BuildNumber: 8, ProjectKey: "proj-abc", Generation: 12}
 	payload := []byte(`{"version":1,"deployment_id":"different","project_key":"proj-abc","build_number":8,"generation":12,"type":"dynamic","image_digest":"sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}`)
 	repo := &pgSQLDeploymentRepository{Conn: db}
@@ -90,13 +91,13 @@ func TestOutboxClaimLeaseThenPublishOrRetry(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer db.Close()
+		defer func() { _ = db.Close() }()
 		payload := []byte(`{"version":1}`)
 		mock.ExpectQuery("WITH ready AS").WithArgs(5, sqlmock.AnyArg(), int64(30)).WillReturnRows(sqlmock.NewRows([]string{"deployment_id", "payload", "lease_token", "attempts"}).AddRow("dep-01", payload, "lease-01", 1))
 		mock.ExpectExec("UPDATE deployment_outbox SET published_at").WithArgs("dep-01", "lease-01").WillReturnResult(sqlmock.NewResult(0, 1))
 		repo := &pgSQLDeploymentRepository{Conn: db}
 		entries, err := repo.ClaimDeploymentOutbox(context.Background(), 5, 30*time.Second)
-		if err != nil || len(entries) != 1 || entries[0].LeaseToken != "lease-01" || string(entries[0].Payload) != string(payload) {
+		if err != nil || len(entries) != 1 || entries[0].LeaseToken != "lease-01" || !bytes.Equal(entries[0].Payload, payload) {
 			t.Fatalf("ClaimDeploymentOutbox() = %+v, %v", entries, err)
 		}
 		if err := repo.MarkDeploymentOutboxSent(context.Background(), "dep-01", "lease-01"); err != nil {
@@ -112,7 +113,7 @@ func TestOutboxClaimLeaseThenPublishOrRetry(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer db.Close()
+		defer func() { _ = db.Close() }()
 		mock.ExpectExec("UPDATE deployment_outbox SET locked_until = NULL").WithArgs("message broker unavailable", int64(10), "dep-01", "lease-01").WillReturnResult(sqlmock.NewResult(0, 1))
 		repo := &pgSQLDeploymentRepository{Conn: db}
 		if err := repo.ReleaseDeploymentOutbox(context.Background(), "dep-01", "lease-01", "message broker unavailable", 10*time.Second); err != nil {
@@ -129,7 +130,7 @@ func TestOutboxRejectsInvalidClaimParameters(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 	repo := &pgSQLDeploymentRepository{Conn: db}
 	if _, err := repo.ClaimDeploymentOutbox(context.Background(), 0, time.Second); err == nil {
 		t.Fatal("ClaimDeploymentOutbox accepted zero limit")

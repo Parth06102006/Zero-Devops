@@ -78,6 +78,7 @@ func DeployDynamic(ctx context.Context, req domain.DeployRequest, imageDigest st
 // Deployer binds dynamic deployment ports for a sequence of requests.
 type Deployer struct{ Dependencies DynamicDependencies }
 
+// DeployDynamic rolls out a container image and verifies the resulting release.
 func (d *Deployer) DeployDynamic(ctx context.Context, req domain.DeployRequest, imageDigest string) (domain.Release, error) {
 	return DeployDynamic(ctx, req, imageDigest, d.Dependencies)
 }

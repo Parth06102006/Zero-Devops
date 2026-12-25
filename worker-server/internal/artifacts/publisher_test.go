@@ -56,7 +56,7 @@ func (f *fakeECR) Authorization(_ context.Context, host string) (string, string,
 	}
 	return f.username, f.password, nil
 }
-func (f *fakeECR) ImageDigest(_ context.Context, _ string, tag string) (string, error) {
+func (f *fakeECR) ImageDigest(_ context.Context, _, tag string) (string, error) {
 	f.askedTag = tag
 	return f.digest, f.digestErr
 }

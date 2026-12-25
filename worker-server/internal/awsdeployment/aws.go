@@ -1,3 +1,4 @@
+// Package awsdeployment coordinates release operations against AWS.
 package awsdeployment
 
 import (
@@ -21,6 +22,8 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 )
+
+const releaseCheckTimeout = 10 * time.Second
 
 // AWSConfig contains only non-secret identifiers for the shared deployment platform.
 type AWSConfig struct {
@@ -61,7 +64,7 @@ func NewAWSCoordinator(ctx context.Context, cfg AWSConfig, sdk aws.Config, regis
 	}
 	lockTimeout := cfg.ListenerLockTimeout
 	if lockTimeout <= 0 {
-		lockTimeout = 10 * time.Second
+		lockTimeout = releaseCheckTimeout
 	}
 	listenerLocks := &dynamodb.ListenerLocks{Store: state, ReleaseTimeout: lockTimeout}
 	siteStore, err := awsstatic.New(ctx, awsstatic.Config{
@@ -101,11 +104,11 @@ func NewAWSCoordinator(ctx context.Context, cfg AWSConfig, sdk aws.Config, regis
 	if err != nil {
 		return nil, err
 	}
-	staticChecker, err := httpcheck.NewStatic(&http.Client{}, 10*time.Second)
+	staticChecker, err := httpcheck.NewStatic(&http.Client{}, releaseCheckTimeout)
 	if err != nil {
 		return nil, err
 	}
-	dynamicChecker, err := httpcheck.New(&http.Client{}, 10*time.Second)
+	dynamicChecker, err := httpcheck.New(&http.Client{}, releaseCheckTimeout)
 	if err != nil {
 		return nil, err
 	}

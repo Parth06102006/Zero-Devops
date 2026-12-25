@@ -1,3 +1,4 @@
+// Package ecr manages container image repositories and digests in ECR.
 package ecr
 
 import (
@@ -20,6 +21,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/sts"
 )
 
+const maxRepositoryNameLength = 256
+
 type api interface {
 	Options() awsecr.Options
 	DescribeRepositories(context.Context, *awsecr.DescribeRepositoriesInput, ...func(*awsecr.Options)) (*awsecr.DescribeRepositoriesOutput, error)
@@ -41,6 +44,7 @@ type Config struct {
 	EndpointURL      string
 }
 
+// Registry provides ECR repository and image operations.
 type Registry struct {
 	client    api
 	identity  identityAPI
@@ -50,13 +54,14 @@ type Registry struct {
 }
 
 var (
-	accountIDPattern        = regexp.MustCompile(`^[0-9]{12}$`)
-	regionNamePattern       = regexp.MustCompile(`^[a-z]{2}(?:-[a-z0-9]+)+-[0-9]+$`)
+	accountIDPattern        = regexp.MustCompile(`^\d{12}$`)
+	regionNamePattern       = regexp.MustCompile(`^[a-z]{2}(?:-[a-z0-9]+)+-\d+$`)
 	repositoryPrefixPattern = regexp.MustCompile(`^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)*$`)
 	repositoryTagPattern    = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$`)
 	imageDigestPattern      = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 )
 
+// New creates an ECR registry adapter from AWS configuration.
 func New(ctx context.Context, cfg Config, sdk aws.Config) (*Registry, error) {
 	client := awsecr.NewFromConfig(sdk, func(o *awsecr.Options) {
 		if cfg.EndpointURL != "" {
@@ -71,6 +76,7 @@ func New(ctx context.Context, cfg Config, sdk aws.Config) (*Registry, error) {
 	return NewWithClients(ctx, cfg, client, identity)
 }
 
+// NewWithClients verifies registry configuration using the supplied AWS clients.
 func NewWithClients(ctx context.Context, cfg Config, client api, identity identityAPI) (*Registry, error) {
 	if err := config.ValidateEmulatorEndpoint(cfg.EndpointURL); err != nil {
 		return nil, fmt.Errorf("ecr: invalid emulator endpoint: %w", err)
@@ -78,15 +84,13 @@ func NewWithClients(ctx context.Context, cfg Config, client api, identity identi
 	if cfg.EndpointURL != "" && strings.TrimSpace(cfg.RegistryHost) == "" {
 		return nil, errors.New("ecr: emulator endpoint requires an explicit registry host")
 	}
-	if client == nil || identity == nil || !accountIDPattern.MatchString(cfg.AccountID) || !regionNamePattern.MatchString(cfg.Region) || !repositoryPrefixPattern.MatchString(cfg.RepositoryPrefix) || len(cfg.RepositoryPrefix) > 200 || client.Options().Region != cfg.Region {
+	if client == nil || identity == nil || !accountIDPattern.MatchString(cfg.AccountID) || !regionNamePattern.MatchString(cfg.Region) ||
+		!repositoryPrefixPattern.MatchString(cfg.RepositoryPrefix) || len(cfg.RepositoryPrefix) > 200 || client.Options().Region != cfg.Region {
 		return nil, errors.New("ecr: invalid clients, account, region or repository prefix")
 	}
-	registry := strings.TrimSpace(cfg.RegistryHost)
-	if registry == "" {
-		registry = cfg.AccountID + ".dkr.ecr." + cfg.Region + ".amazonaws.com"
-	}
-	if parsed, err := url.Parse("https://" + registry); err != nil || parsed.Host != registry || parsed.Path != "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
-		return nil, errors.New("ecr: invalid registry host")
+	registry, err := registryHost(cfg)
+	if err != nil {
+		return nil, err
 	}
 	out, err := identity.GetCallerIdentity(ctx, &sts.GetCallerIdentityInput{})
 	if err != nil {
@@ -102,12 +106,24 @@ func NewWithClients(ctx context.Context, cfg Config, client api, identity identi
 	return &Registry{client: client, identity: identity, config: cfg, registry: registry, partition: caller.Partition}, nil
 }
 
+func registryHost(cfg Config) (string, error) {
+	registry := strings.TrimSpace(cfg.RegistryHost)
+	if registry == "" {
+		registry = cfg.AccountID + ".dkr.ecr." + cfg.Region + ".amazonaws.com"
+	}
+	if parsed, err := url.Parse("https://" + registry); err != nil || parsed.Host != registry || parsed.Path != "" || parsed.User != nil ||
+		parsed.RawQuery != "" || parsed.Fragment != "" {
+		return "", errors.New("ecr: invalid registry host")
+	}
+	return registry, nil
+}
+
 func (r *Registry) repositoryName(project string) (string, error) {
 	if len(project) < 2 || len(project) > 39 || !awsProjectPattern.MatchString(project) {
 		return "", fmt.Errorf("ecr: invalid project key %q", project)
 	}
 	name := r.config.RepositoryPrefix + "/" + project
-	if len(name) > 256 {
+	if len(name) > maxRepositoryNameLength {
 		return "", errors.New("ecr: repository name exceeds 256 characters")
 	}
 	return name, nil
@@ -118,7 +134,8 @@ var awsProjectPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,37}[a-z0-9]$`)
 func (r *Registry) repositoryURI(name string) string { return r.registry + "/" + name }
 
 func (r *Registry) verifyRepository(repo *types.Repository, name string) (string, error) {
-	if repo == nil || aws.ToString(repo.RegistryId) != r.config.AccountID || aws.ToString(repo.RepositoryName) != name || repo.ImageTagMutability != types.ImageTagMutabilityImmutable {
+	if repo == nil || aws.ToString(repo.RegistryId) != r.config.AccountID || aws.ToString(repo.RepositoryName) != name ||
+		repo.ImageTagMutability != types.ImageTagMutabilityImmutable {
 		return "", errors.New("ecr: repository identity or immutable-tag setting mismatch")
 	}
 	wantURI := r.repositoryURI(name)
@@ -129,6 +146,7 @@ func (r *Registry) verifyRepository(repo *types.Repository, name string) (string
 	return wantURI, nil
 }
 
+// EnsureRepository creates or validates the project's repository.
 func (r *Registry) EnsureRepository(ctx context.Context, project string) (string, error) {
 	name, err := r.repositoryName(project)
 	if err != nil {
@@ -169,6 +187,7 @@ func (r *Registry) EnsureRepository(ctx context.Context, project string) (string
 	return r.verifyRepository(&out.Repositories[0], name)
 }
 
+// Authorization obtains credentials for publishing an image.
 func (r *Registry) Authorization(ctx context.Context, registryHost string) (string, string, error) {
 	if registryHost != r.registry {
 		return "", "", errors.New("ecr: authorization requested for a foreign registry")
@@ -196,6 +215,7 @@ func (r *Registry) Authorization(ctx context.Context, registryHost string) (stri
 	return username, password, nil
 }
 
+// ImageDigest resolves an image reference to its digest.
 func (r *Registry) ImageDigest(ctx context.Context, repositoryURI, tag string) (string, error) {
 	if !repositoryTagPattern.MatchString(tag) {
 		return "", errors.New("ecr: invalid image tag")
@@ -219,7 +239,8 @@ func (r *Registry) ImageDigest(ctx context.Context, repositoryURI, tag string) (
 		return "", errors.New("ecr: unexpected image response")
 	}
 	image := out.ImageDetails[0]
-	if aws.ToString(image.RegistryId) != r.config.AccountID || aws.ToString(image.RepositoryName) != name || image.ImageStatus != types.ImageStatusActive || !imageDigestPattern.MatchString(aws.ToString(image.ImageDigest)) || !containsString(image.ImageTags, tag) {
+	if aws.ToString(image.RegistryId) != r.config.AccountID || aws.ToString(image.RepositoryName) != name ||
+		image.ImageStatus != types.ImageStatusActive || !imageDigestPattern.MatchString(aws.ToString(image.ImageDigest)) || !containsString(image.ImageTags, tag) {
 		return "", errors.New("ecr: image identity, tag, status or digest mismatch")
 	}
 	return aws.ToString(image.ImageDigest), nil
@@ -230,6 +251,7 @@ func (r *Registry) EnsureRepo(ctx context.Context, project string) (string, erro
 	return r.EnsureRepository(ctx, project)
 }
 
+// ImageExists checks whether the registry contains the specified image.
 func (r *Registry) ImageExists(ctx context.Context, repositoryURI, digest string) (bool, error) {
 	if !imageDigestPattern.MatchString(digest) {
 		return false, errors.New("ecr: invalid immutable image digest")
@@ -258,7 +280,8 @@ func (r *Registry) ImageExists(ctx context.Context, repositoryURI, digest string
 		return false, errors.New("ecr: unexpected deployed image response")
 	}
 	image := out.ImageDetails[0]
-	if aws.ToString(image.RegistryId) != r.config.AccountID || aws.ToString(image.RepositoryName) != name || aws.ToString(image.ImageDigest) != digest || image.ImageStatus != types.ImageStatusActive {
+	if aws.ToString(image.RegistryId) != r.config.AccountID || aws.ToString(image.RepositoryName) != name ||
+		aws.ToString(image.ImageDigest) != digest || image.ImageStatus != types.ImageStatusActive {
 		return false, errors.New("ecr: deployed image does not match trusted repository and digest")
 	}
 	return true, nil

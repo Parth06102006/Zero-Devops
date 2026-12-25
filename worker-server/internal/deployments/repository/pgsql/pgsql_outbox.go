@@ -15,37 +15,19 @@ import (
 	"Zero_Devops/worker_server/internal/domain"
 )
 
+const maxOutboxErrorBytes = 2000
+
+const outboxLeaseTokenBytes = 16
+
+// ErrOutboxLeaseLost indicates the worker no longer owns the outbox entry.
 var ErrOutboxLeaseLost = errors.New("deployment outbox lease was lost")
 
-func (m *pgSQLDeploymentRepository) CompleteBuildAndQueueDeployment(ctx context.Context, deploymentID string, artifact domain.BuildArtifact, payload []byte) error {
-	if deploymentID == "" || len(payload) == 0 || artifact.BuildNumber < 1 || artifact.Generation < 1 || artifact.ProjectKey == "" {
-		return errors.New("invalid completed build or deployment payload")
-	}
-	request, err := deploymentqueue.DecodeV1(payload)
+func (m *pgSQLDeploymentRepository) CompleteBuildAndQueueDeployment(
+	ctx context.Context, deploymentID string, artifact domain.BuildArtifact, payload []byte,
+) error {
+	artifactKey, imageDigest, artifactSHA, err := validateBuildArtifact(deploymentID, artifact, payload)
 	if err != nil {
-		return fmt.Errorf("invalid deployment outbox payload: %w", err)
-	}
-	if request.DeploymentID != deploymentID || request.ProjectKey != artifact.ProjectKey || request.BuildNumber != artifact.BuildNumber || request.Generation != artifact.Generation {
-		return errors.New("deployment outbox payload metadata does not match build artifact")
-	}
-	var artifactKey, imageDigest, artifactSHA any
-	switch artifact.Type {
-	case domain.BuildArtifactStatic:
-		projectKey, digest, err := deploymentqueue.ParseArtifactKey(artifact.ArtifactKey)
-		if err != nil || artifact.SHA256 != digest || artifact.ImageDigest != "" || request.Type != deploymentqueue.TypeStatic || request.ArtifactKey != artifact.ArtifactKey {
-			return errors.New("invalid static build artifact reference")
-		}
-		if projectKey != artifact.ProjectKey {
-			return errors.New("static artifact project key does not match build")
-		}
-		artifactKey, artifactSHA = artifact.ArtifactKey, artifact.SHA256
-	case domain.BuildArtifactDynamic:
-		if artifact.ImageDigest == "" || artifact.ArtifactKey != "" || artifact.SHA256 != "" || request.Type != deploymentqueue.TypeDynamic || request.ImageDigest != artifact.ImageDigest {
-			return errors.New("invalid dynamic build artifact reference")
-		}
-		imageDigest = artifact.ImageDigest
-	default:
-		return errors.New("unknown build artifact type")
+		return err
 	}
 
 	tx, err := m.Conn.BeginTx(ctx, nil)
@@ -88,11 +70,55 @@ func (m *pgSQLDeploymentRepository) CompleteBuildAndQueueDeployment(ctx context.
 	return nil
 }
 
+func validateBuildArtifact(deploymentID string, artifact domain.BuildArtifact, payload []byte) (artifactKey, imageDigest, artifactSHA any, err error) {
+	if deploymentID == "" || len(payload) == 0 || !hasBuildIdentity(artifact) {
+		return nil, nil, nil, errors.New("invalid completed build or deployment payload")
+	}
+	request, err := deploymentqueue.DecodeV1(payload)
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("invalid deployment outbox payload: %w", err)
+	}
+	if !matchesBuildArtifact(request, deploymentID, artifact) {
+		return nil, nil, nil, errors.New("deployment outbox payload metadata does not match build artifact")
+	}
+	switch artifact.Type {
+	case domain.BuildArtifactStatic:
+		projectKey, digest, err := deploymentqueue.ParseArtifactKey(artifact.ArtifactKey)
+		if err != nil || artifact.SHA256 != digest || artifact.ImageDigest != "" || request.Type != deploymentqueue.TypeStatic ||
+			request.ArtifactKey != artifact.ArtifactKey {
+			return nil, nil, nil, errors.New("invalid static build artifact reference")
+		}
+		if projectKey != artifact.ProjectKey {
+			return nil, nil, nil, errors.New("static artifact project key does not match build")
+		}
+		artifactKey, artifactSHA = artifact.ArtifactKey, artifact.SHA256
+	case domain.BuildArtifactDynamic:
+		if artifact.ImageDigest == "" || artifact.ArtifactKey != "" || artifact.SHA256 != "" || request.Type != deploymentqueue.TypeDynamic ||
+			request.ImageDigest != artifact.ImageDigest {
+			return nil, nil, nil, errors.New("invalid dynamic build artifact reference")
+		}
+		imageDigest = artifact.ImageDigest
+	default:
+		return nil, nil, nil, errors.New("unknown build artifact type")
+	}
+
+	return artifactKey, imageDigest, artifactSHA, nil
+}
+
+func hasBuildIdentity(artifact domain.BuildArtifact) bool {
+	return artifact.BuildNumber >= 1 && artifact.Generation >= 1 && artifact.ProjectKey != ""
+}
+
+func matchesBuildArtifact(request deploymentqueue.RequestV1, deploymentID string, artifact domain.BuildArtifact) bool {
+	return request.DeploymentID == deploymentID && request.ProjectKey == artifact.ProjectKey &&
+		request.BuildNumber == artifact.BuildNumber && request.Generation == artifact.Generation
+}
+
 func (m *pgSQLDeploymentRepository) ClaimDeploymentOutbox(ctx context.Context, limit int, lease time.Duration) ([]domain.DeploymentOutboxEntry, error) {
 	if limit < 1 || limit > 100 || lease < time.Second || lease > 15*time.Minute {
 		return nil, errors.New("invalid deployment outbox claim limit or lease duration")
 	}
-	tokenBytes := make([]byte, 16)
+	tokenBytes := make([]byte, outboxLeaseTokenBytes)
 	if _, err := rand.Read(tokenBytes); err != nil {
 		return nil, fmt.Errorf("generate outbox lease token: %w", err)
 	}
@@ -112,7 +138,7 @@ func (m *pgSQLDeploymentRepository) ClaimDeploymentOutbox(ctx context.Context, l
 	if err != nil {
 		return nil, fmt.Errorf("claim deployment outbox events: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var entries []domain.DeploymentOutboxEntry
 	for rows.Next() {
 		var entry domain.DeploymentOutboxEntry
@@ -143,8 +169,8 @@ func (m *pgSQLDeploymentRepository) ReleaseDeploymentOutbox(ctx context.Context,
 		return errors.New("invalid outbox retry delay")
 	}
 	message = strings.TrimSpace(message)
-	if len(message) > 2000 {
-		message = message[:2000]
+	if len(message) > maxOutboxErrorBytes {
+		message = message[:maxOutboxErrorBytes]
 	}
 	result, err := m.Conn.ExecContext(ctx, `
 		UPDATE deployment_outbox SET locked_until = NULL, lease_token = NULL,

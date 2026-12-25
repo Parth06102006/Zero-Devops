@@ -1,3 +1,4 @@
+// Package artifacts packages and publishes build outputs.
 package artifacts
 
 import (
@@ -17,6 +18,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 )
 
+const artifactDigestMetadataKey = "sha256"
+
 type putObjectAPI interface {
 	PutObject(context.Context, *s3.PutObjectInput, ...func(*s3.Options)) (*s3.PutObjectOutput, error)
 	HeadObject(context.Context, *s3.HeadObjectInput, ...func(*s3.Options)) (*s3.HeadObjectOutput, error)
@@ -28,10 +31,12 @@ type StaticPublisher struct {
 	bucket string
 }
 
+// NewStaticPublisher creates a publisher for the supplied artifact bucket.
 func NewStaticPublisher(client putObjectAPI, bucket string) *StaticPublisher {
 	return &StaticPublisher{client: client, bucket: bucket}
 }
 
+// Publish builds and uploads an immutable static archive.
 func (p *StaticPublisher) Publish(ctx context.Context, projectKey string, buildNumber int64, siteDir string) (string, string, error) {
 	if p == nil || p.client == nil || strings.TrimSpace(p.bucket) == "" || !awsProjectKeyPattern.MatchString(projectKey) {
 		return "", "", errors.New("static publisher requires an S3 client, bucket, and valid project key")
@@ -41,16 +46,22 @@ func (p *StaticPublisher) Publish(ctx context.Context, projectKey string, buildN
 		return "", "", err
 	}
 	defer func() { _ = os.RemoveAll(tempDir) }()
-	archivePath := filepath.Join(tempDir, "site.tar.gz")
+	const archiveName = "site.tar.gz"
+	archivePath := filepath.Join(tempDir, archiveName)
 	digest, _, err := BuildStaticArchive(ctx, siteDir, buildNumber, archivePath)
 	if err != nil {
 		return "", "", err
 	}
-	file, err := os.Open(archivePath)
+	root, err := os.OpenRoot(tempDir)
 	if err != nil {
 		return "", "", err
 	}
-	defer file.Close()
+	defer func() { _ = root.Close() }()
+	file, err := root.Open(archiveName)
+	if err != nil {
+		return "", "", err
+	}
+	defer func() { _ = file.Close() }()
 	info, err := file.Stat()
 	if err != nil {
 		return "", "", err
@@ -58,11 +69,11 @@ func (p *StaticPublisher) Publish(ctx context.Context, projectKey string, buildN
 	key := "artifacts/" + projectKey + "/sha256-" + digest + ".tar.gz"
 	_, err = p.client.PutObject(ctx, &s3.PutObjectInput{
 		Bucket: aws.String(p.bucket), Key: aws.String(key), Body: file, ContentLength: aws.Int64(info.Size()),
-		ContentType: aws.String("application/gzip"), Metadata: map[string]string{"sha256": digest}, IfNoneMatch: aws.String("*"),
+		ContentType: aws.String("application/gzip"), Metadata: map[string]string{artifactDigestMetadataKey: digest}, IfNoneMatch: aws.String("*"),
 	})
 	if err != nil {
 		existing, headErr := p.client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(p.bucket), Key: aws.String(key)})
-		if headErr == nil && existing != nil && existing.Metadata["sha256"] == digest && aws.ToInt64(existing.ContentLength) == info.Size() {
+		if headErr == nil && existing != nil && existing.Metadata[artifactDigestMetadataKey] == digest && aws.ToInt64(existing.ContentLength) == info.Size() {
 			return key, digest, nil
 		}
 		return "", "", fmt.Errorf("upload static artifact: %w", errors.Join(err, headErr))
@@ -108,6 +119,7 @@ type ImagePublisher struct {
 	runner   BuildahRunner
 }
 
+// NewImagePublisher creates an image publisher with the supplied registry and Buildah runner.
 func NewImagePublisher(registry ECRRegistry, runner BuildahRunner) *ImagePublisher {
 	if runner == nil {
 		runner = commandBuildah{}
@@ -115,17 +127,19 @@ func NewImagePublisher(registry ECRRegistry, runner BuildahRunner) *ImagePublish
 	return &ImagePublisher{registry: registry, runner: runner}
 }
 
+// Publish pushes a local image to ECR and returns its immutable digest.
 func (p *ImagePublisher) Publish(ctx context.Context, projectKey, deploymentID, localImageTag string) (string, error) {
-	if p == nil || p.registry == nil || !awsProjectKeyPattern.MatchString(projectKey) || strings.TrimSpace(deploymentID) == "" || !localImagePattern.MatchString(localImageTag) {
+	if p == nil || p.registry == nil || !awsProjectKeyPattern.MatchString(projectKey) || strings.TrimSpace(deploymentID) == "" ||
+		!localImagePattern.MatchString(localImageTag) {
 		return "", errors.New("image publisher requires a registry, valid project, deployment ID, and local image tag")
 	}
 	repository, err := p.registry.EnsureRepository(ctx, projectKey)
 	if err != nil {
 		return "", fmt.Errorf("ensure ECR repository: %w", err)
 	}
-	parsed, err := url.Parse("https://" + repository)
-	if err != nil || parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" || !strings.HasSuffix(parsed.Path, "/"+projectKey) {
-		return "", errors.New("ECR returned an invalid trusted repository URI")
+	parsed, err := parseRepositoryURI(repository, projectKey)
+	if err != nil {
+		return "", err
 	}
 	username, password, err := p.registry.Authorization(ctx, parsed.Host)
 	if err != nil {
@@ -160,4 +174,12 @@ func (p *ImagePublisher) Publish(ctx context.Context, projectKey, deploymentID, 
 		return "", errors.New("ECR returned an invalid immutable image digest")
 	}
 	return digest, nil
+}
+
+func parseRepositoryURI(repository, projectKey string) (*url.URL, error) {
+	parsed, err := url.Parse("https://" + repository)
+	if err != nil || parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" || !strings.HasSuffix(parsed.Path, "/"+projectKey) {
+		return nil, errors.New("ECR returned an invalid trusted repository URI")
+	}
+	return parsed, nil
 }

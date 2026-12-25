@@ -53,6 +53,13 @@ linters:
               - "github.com/aws/aws-sdk-go-v2/config"
               - "github.com/aws/aws-sdk-go-v2/credentials"
               - "github.com/aws/aws-sdk-go-v2/service/s3"
+              - "github.com/aws/aws-sdk-go-v2/feature/dynamodb/attributevalue"
+              - "github.com/aws/aws-sdk-go-v2/service/cloudfront"
+              - "github.com/aws/aws-sdk-go-v2/service/dynamodb"
+              - "github.com/aws/aws-sdk-go-v2/service/ecr"
+              - "github.com/aws/aws-sdk-go-v2/service/ecs"
+              - "github.com/aws/aws-sdk-go-v2/service/elasticloadbalancingv2"
+              - "github.com/aws/aws-sdk-go-v2/service/sts"
               - "github.com/moby/go-archive"
               - "github.com/moby/moby/client"
               - "github.com/santhosh-tekuri/jsonschema/v5"
@@ -115,6 +122,10 @@ linters:
       require-specific: false
   exclusions:
     rules:
+      - path: 'internal/deployments/repository/pgsql/outbox_test\.go$'
+        text: "import 'github.com/DATA-DOG/go-sqlmock' is not allowed"
+        linters:
+          - depguard
       - path: _test\.go
         linters:
           - mnd

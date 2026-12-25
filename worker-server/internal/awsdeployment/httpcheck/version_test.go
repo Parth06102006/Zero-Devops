@@ -121,7 +121,7 @@ func TestStaticVersionDocument(t *testing.T) {
 }
 
 func TestTimeoutAndCancellation(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 		select {
 		case <-r.Context().Done():
 		case <-time.After(250 * time.Millisecond):

@@ -50,7 +50,8 @@ func (s *fakeState) latest(release domain.Release) { s.releases["latest/"+releas
 func (s *fakeState) LatestLive(_ context.Context, project string) (domain.Release, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for _, release := range s.releases {
+	for key := range s.releases {
+		release := s.releases[key]
 		if release.Project == project && release.Status == domain.StatusLive {
 			return release, nil
 		}
@@ -69,7 +70,8 @@ func (s *fakeState) GetLatest(_ context.Context, project string) (domain.Release
 func (s *fakeState) GetAttempt(_ context.Context, project string, version int) (domain.Release, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for _, release := range s.releases {
+	for key := range s.releases {
+		release := s.releases[key]
 		if release.Project == project && release.Version == version && release.DeploymentID != "" {
 			return release, nil
 		}

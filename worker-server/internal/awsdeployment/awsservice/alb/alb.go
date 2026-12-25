@@ -19,6 +19,10 @@ import (
 	"Zero_Devops/worker_server/internal/awsdeployment/routing"
 )
 
+const elbService = "elasticloadbalancing"
+
+const awsPartition = "aws"
+
 const ownerKey = "deployer:project"
 const namespaceKey = "deployer:namespace"
 
@@ -45,6 +49,7 @@ type Config struct {
 	MinPriority, MaxPriority, MaxAttempts int
 }
 
+// Router manages project routing rules on a shared ALB listener.
 type Router struct {
 	client    api
 	cfg       Config
@@ -74,35 +79,21 @@ func newWithClients(ctx context.Context, cfg Config, client api, identity identi
 	if client == nil || identity == nil || lock == nil {
 		return nil, errors.New("alb: clients and distributed listener lock are required")
 	}
-	id, err := arn.Parse(cfg.ListenerARN)
-	parts := strings.Split(id.Resource, "/")
-	if err != nil || id.Partition != "aws" || id.Service != "elasticloadbalancing" || id.AccountID != cfg.AccountID || id.Region != cfg.Region || len(parts) != 5 || parts[0] != "listener" || parts[1] != "app" || parts[2] == "" || parts[3] == "" || parts[4] == "" {
-		return nil, errors.New("alb: invalid trusted application listener ARN")
-	}
-	if len(cfg.AccountID) != 12 || strings.Trim(cfg.AccountID, "0123456789") != "" || cfg.Region == "" || strings.HasPrefix(cfg.Region, "cn-") || strings.HasPrefix(cfg.Region, "us-gov-") || client.Options().Region != cfg.Region || !vpcID.MatchString(cfg.VPCID) || !routing.ValidNamespace(cfg.Namespace) || cfg.Port < 1 || cfg.Port > 65535 {
-		return nil, errors.New("alb: invalid account, region, VPC, namespace or port")
-	}
-	if _, err := routing.TargetGroupName(cfg.Prefix, "probe-app"); err != nil {
+	loadBalancerARN, err := listenerLoadBalancerARN(cfg)
+	if err != nil {
 		return nil, err
 	}
-	if err := routing.ValidateHostNamespace(cfg.BaseDomain); err != nil {
+	if err := validateRouterConfig(cfg, client.Options().Region); err != nil {
 		return nil, err
 	}
-	r := &Router{client: client, cfg: cfg, lbARN: "arn:aws:elasticloadbalancing:" + cfg.Region + ":" + cfg.AccountID + ":loadbalancer/app/" + parts[2] + "/" + parts[3]}
+	r := &Router{client: client, cfg: cfg,
+		lbARN: loadBalancerARN}
 	r.allocator, err = routing.NewPriorityAllocator(r, cfg.ListenerARN, lock, cfg.MinPriority, cfg.MaxPriority, cfg.MaxAttempts)
 	if err != nil {
 		return nil, err
 	}
-	out, err := identity.GetCallerIdentity(ctx, &sts.GetCallerIdentityInput{})
-	if err != nil {
-		return nil, fmt.Errorf("alb: verify caller identity: %w", err)
-	}
-	if out == nil || aws.ToString(out.Account) != cfg.AccountID {
-		return nil, errors.New("alb: caller account mismatch")
-	}
-	caller, err := arn.Parse(aws.ToString(out.Arn))
-	if err != nil || caller.Partition != "aws" || caller.AccountID != cfg.AccountID || (caller.Service != "sts" && caller.Service != "iam") {
-		return nil, errors.New("alb: caller ARN mismatch")
+	if err := verifyCaller(ctx, identity, cfg.AccountID); err != nil {
+		return nil, err
 	}
 	listeners, err := client.DescribeListeners(ctx, &elbv2.DescribeListenersInput{ListenerArns: []string{cfg.ListenerARN}})
 	if err != nil {
@@ -112,11 +103,52 @@ func newWithClients(ctx context.Context, cfg Config, client api, identity identi
 		return nil, errors.New("alb: unexpected listener response")
 	}
 	l := listeners.Listeners[0]
-	if aws.ToString(l.ListenerArn) != cfg.ListenerARN || aws.ToString(l.LoadBalancerArn) != r.lbARN || (l.Protocol != types.ProtocolEnumHttp && l.Protocol != types.ProtocolEnumHttps) {
+	if aws.ToString(l.ListenerArn) != cfg.ListenerARN || aws.ToString(l.LoadBalancerArn) != r.lbARN || (l.Protocol != types.ProtocolEnumHttp &&
+		l.Protocol != types.ProtocolEnumHttps) {
 		return nil, errors.New("alb: listener identity or protocol mismatch")
 	}
 	return r, nil
 }
+func validateRouterConfig(cfg Config, clientRegion string) error {
+	if len(cfg.AccountID) != 12 || strings.Trim(cfg.AccountID, "0123456789") != "" || cfg.Region == "" || strings.HasPrefix(cfg.Region, "cn-") ||
+		strings.HasPrefix(cfg.Region, "us-gov-") || clientRegion != cfg.Region || !vpcID.MatchString(cfg.VPCID) ||
+		!routing.ValidNamespace(cfg.Namespace) || cfg.Port < 1 || cfg.Port > 65535 {
+		return errors.New("alb: invalid account, region, VPC, namespace or port")
+	}
+	if _, err := routing.TargetGroupName(cfg.Prefix, "probe-app"); err != nil {
+		return err
+	}
+	if err := routing.ValidateHostNamespace(cfg.BaseDomain); err != nil {
+		return err
+	}
+	return nil
+}
+
+func verifyCaller(ctx context.Context, identity identityAPI, accountID string) error {
+	out, err := identity.GetCallerIdentity(ctx, &sts.GetCallerIdentityInput{})
+	if err != nil {
+		return fmt.Errorf("alb: verify caller identity: %w", err)
+	}
+	if out == nil || aws.ToString(out.Account) != accountID {
+		return errors.New("alb: caller account mismatch")
+	}
+	caller, err := arn.Parse(aws.ToString(out.Arn))
+	if err != nil || caller.Partition != awsPartition || caller.AccountID != accountID || (caller.Service != "sts" && caller.Service != "iam") {
+		return errors.New("alb: caller ARN mismatch")
+	}
+	return nil
+}
+
+func listenerLoadBalancerARN(cfg Config) (string, error) {
+	id, err := arn.Parse(cfg.ListenerARN)
+	parts := strings.Split(id.Resource, "/")
+	if err != nil || id.Partition != awsPartition || id.Service != elbService || id.AccountID != cfg.AccountID || id.Region != cfg.Region ||
+		len(parts) != 5 || parts[0] != "listener" || parts[1] != "app" || parts[2] == "" || parts[3] == "" || parts[4] == "" {
+		return "", errors.New("alb: invalid trusted application listener ARN")
+	}
+	return "arn:aws:elasticloadbalancing:" + cfg.Region + ":" + cfg.AccountID + ":loadbalancer/app/" + parts[2] + "/" + parts[3], nil
+}
+
 func (r *Router) tags(project string) []types.Tag {
 	return []types.Tag{{Key: aws.String(ownerKey), Value: aws.String(project)}, {Key: aws.String(namespaceKey), Value: aws.String(r.cfg.Namespace)}}
 }
@@ -145,7 +177,8 @@ func (r *Router) targetARN(project, target string) error {
 	}
 	id, err := arn.Parse(target)
 	parts := strings.Split(id.Resource, "/")
-	if err != nil || id.Partition != "aws" || id.Service != "elasticloadbalancing" || id.Region != r.cfg.Region || id.AccountID != r.cfg.AccountID || len(parts) != 3 || parts[0] != "targetgroup" || parts[1] != name || parts[2] == "" {
+	if err != nil || id.Partition != awsPartition || id.Service != elbService || id.Region != r.cfg.Region || id.AccountID != r.cfg.AccountID ||
+		len(parts) != 3 || parts[0] != "targetgroup" || parts[1] != name || parts[2] == "" {
 		return errors.New("alb: target group ARN identity mismatch")
 	}
 	return nil
@@ -165,10 +198,14 @@ func (r *Router) verifyTarget(ctx context.Context, project string, tg *types.Tar
 	if tags[namespaceKey] != r.cfg.Namespace {
 		return "", errors.New("alb: target group namespace mismatch")
 	}
-	if err := routing.VerifyTargetGroupOwnership(r.cfg.Prefix, project, routing.TargetGroupIdentity{Name: aws.ToString(tg.TargetGroupName), ProjectTag: tags[ownerKey]}); err != nil {
+	if err := routing.VerifyTargetGroupOwnership(r.cfg.Prefix, project, routing.TargetGroupIdentity{Name: aws.ToString(tg.TargetGroupName),
+		ProjectTag: tags[ownerKey]}); err != nil {
 		return "", err
 	}
-	if aws.ToString(tg.VpcId) != r.cfg.VPCID || tg.TargetType != types.TargetTypeEnumIp || tg.Protocol != types.ProtocolEnumHttp || aws.ToInt32(tg.Port) != r.cfg.Port || aws.ToString(tg.ProtocolVersion) != "HTTP1" || !aws.ToBool(tg.HealthCheckEnabled) || tg.HealthCheckProtocol != types.ProtocolEnumHttp || aws.ToString(tg.HealthCheckPath) != "/healthz" || aws.ToString(tg.HealthCheckPort) != "traffic-port" || tg.Matcher == nil || aws.ToString(tg.Matcher.HttpCode) != "200" {
+	if aws.ToString(tg.VpcId) != r.cfg.VPCID || tg.TargetType != types.TargetTypeEnumIp || tg.Protocol != types.ProtocolEnumHttp ||
+		aws.ToInt32(tg.Port) != r.cfg.Port || aws.ToString(tg.ProtocolVersion) != "HTTP1" || !aws.ToBool(tg.HealthCheckEnabled) ||
+		tg.HealthCheckProtocol != types.ProtocolEnumHttp || aws.ToString(tg.HealthCheckPath) != "/healthz" ||
+		aws.ToString(tg.HealthCheckPort) != "traffic-port" || tg.Matcher == nil || aws.ToString(tg.Matcher.HttpCode) != "200" {
 		return "", errors.New("alb: target group network or health check mismatch")
 	}
 	for _, lb := range tg.LoadBalancerArns {
@@ -189,7 +226,10 @@ func (r *Router) target(ctx context.Context, project string, create bool) (strin
 		if !create || !errors.As(err, &missing) {
 			return "", fmt.Errorf("alb: describe target group: %w", err)
 		}
-		created, err := r.client.CreateTargetGroup(ctx, &elbv2.CreateTargetGroupInput{Name: aws.String(name), VpcId: aws.String(r.cfg.VPCID), Port: aws.Int32(r.cfg.Port), Protocol: types.ProtocolEnumHttp, ProtocolVersion: aws.String("HTTP1"), TargetType: types.TargetTypeEnumIp, HealthCheckEnabled: aws.Bool(true), HealthCheckPath: aws.String("/healthz"), HealthCheckPort: aws.String("traffic-port"), HealthCheckProtocol: types.ProtocolEnumHttp, Matcher: &types.Matcher{HttpCode: aws.String("200")}, Tags: r.tags(project)})
+		created, err := r.client.CreateTargetGroup(ctx, &elbv2.CreateTargetGroupInput{Name: aws.String(name), VpcId: aws.String(r.cfg.VPCID),
+			Port: aws.Int32(r.cfg.Port), Protocol: types.ProtocolEnumHttp, ProtocolVersion: aws.String("HTTP1"), TargetType: types.TargetTypeEnumIp,
+			HealthCheckEnabled: aws.Bool(true), HealthCheckPath: aws.String("/healthz"), HealthCheckPort: aws.String("traffic-port"),
+			HealthCheckProtocol: types.ProtocolEnumHttp, Matcher: &types.Matcher{HttpCode: aws.String("200")}, Tags: r.tags(project)})
 		if err == nil {
 			if created == nil || len(created.TargetGroups) != 1 {
 				return "", errors.New("alb: unexpected target group creation response")
@@ -239,7 +279,8 @@ func (r *Router) verifyRuleARN(resource string) error {
 	id, err := arn.Parse(resource)
 	listener, _ := arn.Parse(r.cfg.ListenerARN)
 	prefix := strings.Replace(listener.Resource, "listener/", "listener-rule/", 1) + "/"
-	if err != nil || id.Partition != "aws" || id.Service != "elasticloadbalancing" || id.AccountID != r.cfg.AccountID || id.Region != r.cfg.Region || !strings.HasPrefix(id.Resource, prefix) || strings.TrimPrefix(id.Resource, prefix) == "" || strings.Contains(strings.TrimPrefix(id.Resource, prefix), "/") {
+	if err != nil || id.Partition != awsPartition || id.Service != elbService || id.AccountID != r.cfg.AccountID || id.Region != r.cfg.Region ||
+		!strings.HasPrefix(id.Resource, prefix) || strings.TrimPrefix(id.Resource, prefix) == "" || strings.Contains(strings.TrimPrefix(id.Resource, prefix), "/") {
 		return errors.New("alb: rule ARN is outside trusted listener")
 	}
 	return nil
@@ -277,7 +318,8 @@ func forwardTarget(rule types.Rule) (string, error) {
 	a := rule.Actions[0]
 	target := aws.ToString(a.TargetGroupArn)
 	if a.ForwardConfig != nil {
-		if len(a.ForwardConfig.TargetGroups) != 1 || (a.ForwardConfig.TargetGroupStickinessConfig != nil && aws.ToBool(a.ForwardConfig.TargetGroupStickinessConfig.Enabled)) {
+		if len(a.ForwardConfig.TargetGroups) != 1 || (a.ForwardConfig.TargetGroupStickinessConfig != nil &&
+			aws.ToBool(a.ForwardConfig.TargetGroupStickinessConfig.Enabled)) {
 			return "", errors.New("alb: owned rule weighted or sticky forwarding mismatch")
 		}
 		group := a.ForwardConfig.TargetGroups[0]
@@ -328,34 +370,9 @@ func (r *Router) ListRules(ctx context.Context) ([]routing.Rule, error) {
 				defaultSeen = true
 				continue
 			}
-			priority, err := strconv.Atoi(aws.ToString(rule.Priority))
-			if err != nil || strconv.Itoa(priority) != aws.ToString(rule.Priority) || priority < 1 || priority > 50000 {
-				return nil, fmt.Errorf("%w: invalid rule priority", routing.ErrIncompleteRules)
-			}
-			host, err := hostValue(rule)
+			record, err := r.inspectRule(ctx, rule, resource)
 			if err != nil {
 				return nil, err
-			}
-			tags, err := r.readTags(ctx, resource)
-			if err != nil {
-				return nil, err
-			}
-			record := routing.Rule{Priority: priority, Host: host}
-			if tags[namespaceKey] == r.cfg.Namespace && tags[ownerKey] != "" {
-				record.Project = tags[ownerKey]
-				if len(rule.Conditions) != 1 || host == "" {
-					return nil, errors.New("alb: owned rule has additional or missing conditions")
-				}
-				if err := routing.VerifyHostname(record.Project, r.cfg.BaseDomain, host); err != nil {
-					return nil, err
-				}
-				record.TargetGroup, err = forwardTarget(rule)
-				if err != nil {
-					return nil, err
-				}
-				if err := r.targetARN(record.Project, record.TargetGroup); err != nil {
-					return nil, err
-				}
 			}
 			rules = append(rules, record)
 		}
@@ -375,10 +392,50 @@ func (r *Router) ListRules(ctx context.Context) ([]routing.Rule, error) {
 	return rules, nil
 }
 
+func (r *Router) inspectRule(ctx context.Context, rule types.Rule, resource string) (routing.Rule, error) {
+	priority, err := strconv.Atoi(aws.ToString(rule.Priority))
+	if err != nil || strconv.Itoa(priority) != aws.ToString(rule.Priority) || priority < 1 || priority > 50000 {
+		return routing.Rule{}, fmt.Errorf("%w: invalid rule priority", routing.ErrIncompleteRules)
+	}
+	host, err := hostValue(rule)
+	if err != nil {
+		return routing.Rule{}, err
+	}
+	tags, err := r.readTags(ctx, resource)
+	if err != nil {
+		return routing.Rule{}, err
+	}
+	record := routing.Rule{Priority: priority, Host: host}
+	if tags[namespaceKey] == r.cfg.Namespace && tags[ownerKey] != "" {
+		record.Project = tags[ownerKey]
+		if len(rule.Conditions) != 1 || host == "" {
+			return routing.Rule{}, errors.New("alb: owned rule has additional or missing conditions")
+		}
+		if err := routing.VerifyHostname(record.Project, r.cfg.BaseDomain, host); err != nil {
+			return routing.Rule{}, err
+		}
+		record.TargetGroup, err = forwardTarget(rule)
+		if err != nil {
+			return routing.Rule{}, err
+		}
+		if err := r.targetARN(record.Project, record.TargetGroup); err != nil {
+			return routing.Rule{}, err
+		}
+	}
+	return record, nil
+}
+
 // CreateRule is called only inside the allocator's distributed lock. ALB itself
 // permits duplicate hosts: host uniqueness is supplied by that critical section.
 func (r *Router) CreateRule(ctx context.Context, priority int, host, project, target string) error {
-	if priority < r.cfg.MinPriority || priority > r.cfg.MaxPriority {
+	if priority < routing.MinListenerPriority || priority > routing.MaxListenerPriority {
+		return routing.ErrInvalidPriorityRange
+	}
+	return r.createRule(ctx, int32(priority), host, project, target)
+}
+
+func (r *Router) createRule(ctx context.Context, priority int32, host, project, target string) error {
+	if int(priority) < r.cfg.MinPriority || int(priority) > r.cfg.MaxPriority {
 		return routing.ErrInvalidPriorityRange
 	}
 	if err := routing.VerifyHostname(project, r.cfg.BaseDomain, host); err != nil {
@@ -387,7 +444,9 @@ func (r *Router) CreateRule(ctx context.Context, priority int, host, project, ta
 	if err := r.targetARN(project, target); err != nil {
 		return err
 	}
-	out, err := r.client.CreateRule(ctx, &elbv2.CreateRuleInput{ListenerArn: aws.String(r.cfg.ListenerARN), Priority: aws.Int32(int32(priority)), Conditions: []types.RuleCondition{{Field: aws.String("host-header"), HostHeaderConfig: &types.HostHeaderConditionConfig{Values: []string{host}}}}, Actions: []types.Action{{Type: types.ActionTypeEnumForward, TargetGroupArn: aws.String(target)}}, Tags: r.tags(project)})
+	out, err := r.client.CreateRule(ctx, &elbv2.CreateRuleInput{ListenerArn: aws.String(r.cfg.ListenerARN), Priority: aws.Int32(priority),
+		Conditions: []types.RuleCondition{{Field: aws.String("host-header"), HostHeaderConfig: &types.HostHeaderConditionConfig{Values: []string{host}}}},
+		Actions:    []types.Action{{Type: types.ActionTypeEnumForward, TargetGroupArn: aws.String(target)}}, Tags: r.tags(project)})
 	if err != nil {
 		var conflict *types.PriorityInUseException
 		if errors.As(err, &conflict) {
@@ -410,7 +469,8 @@ func (r *Router) CreateRule(ctx context.Context, priority int, host, project, ta
 	if err != nil {
 		return err
 	}
-	if aws.ToBool(rule.IsDefault) || aws.ToString(rule.Priority) != strconv.Itoa(priority) || len(rule.Conditions) != 1 || actualHost != host || actualTarget != target {
+	if aws.ToBool(rule.IsDefault) || aws.ToString(rule.Priority) != strconv.FormatInt(int64(priority), 10) || len(rule.Conditions) != 1 || actualHost != host ||
+		actualTarget != target {
 		return errors.New("alb: created rule does not match requested routing")
 	}
 	tags, err := r.readTags(ctx, aws.ToString(rule.RuleArn))

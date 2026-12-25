@@ -1,9 +1,11 @@
+// Package deployservice orchestrates static and dynamic releases.
 package deployservice
 
 import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 
 	"Zero_Devops/worker_server/internal/awsdeployment/digest"
 	"Zero_Devops/worker_server/internal/awsdeployment/domain"
@@ -26,11 +28,16 @@ func ReadDigest(path string) (string, error) {
 	if info.Size() > maxDigestBytes {
 		return "", fmt.Errorf("%w: %s exceeds %d bytes", domain.ErrInvalidDigest, path, maxDigestBytes)
 	}
-	file, err := os.Open(path)
+	root, err := os.OpenRoot(filepath.Dir(path))
 	if err != nil {
 		return "", fmt.Errorf("%w: %s: %v", domain.ErrInvalidDigestPath, path, err)
 	}
-	defer file.Close()
+	defer func() { _ = root.Close() }()
+	file, err := root.Open(filepath.Base(path))
+	if err != nil {
+		return "", fmt.Errorf("%w: %s: %v", domain.ErrInvalidDigestPath, path, err)
+	}
+	defer func() { _ = file.Close() }()
 	b, err := io.ReadAll(io.LimitReader(file, maxDigestBytes+1))
 	if err != nil {
 		return "", fmt.Errorf("%w: %s: %v", domain.ErrInvalidDigestPath, path, err)

@@ -14,10 +14,13 @@ type ImageArtifactPublisher interface {
 	Publish(ctx context.Context, projectKey, deploymentID, localImageTag string) (imageDigest string, err error)
 }
 
+// BuildArtifactType distinguishes static archives from container images.
 type BuildArtifactType string
 
 const (
-	BuildArtifactStatic  BuildArtifactType = "static"
+	// BuildArtifactStatic identifies a static archive build output.
+	BuildArtifactStatic BuildArtifactType = "static"
+	// BuildArtifactDynamic identifies an immutable container image.
 	BuildArtifactDynamic BuildArtifactType = "dynamic"
 )
 

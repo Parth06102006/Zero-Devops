@@ -34,6 +34,7 @@ const (
 	// MinListenerPriority and MaxListenerPriority are the ALB listener-rule
 	// priority bounds.
 	MinListenerPriority = 1
+	// MaxListenerPriority is the highest supported ALB listener-rule priority.
 	MaxListenerPriority = 50000
 )
 
@@ -96,7 +97,7 @@ type PriorityAllocator struct {
 // NewPriorityAllocator validates the listener identity, host lock, band, and
 // attempt budget. A missing lock is rejected so callers cannot accidentally
 // allocate without cross-process serialization.
-func NewPriorityAllocator(api RuleAPI, listener string, lock HostLock, min, max, maxAttempts int) (*PriorityAllocator, error) {
+func NewPriorityAllocator(api RuleAPI, listener string, lock HostLock, minPriority, maxPriority, maxAttempts int) (*PriorityAllocator, error) {
 	if api == nil {
 		return nil, fmt.Errorf("%w: API is nil", ErrInvalidPriorityRange)
 	}
@@ -106,14 +107,14 @@ func NewPriorityAllocator(api RuleAPI, listener string, lock HostLock, min, max,
 	if lock == nil {
 		return nil, fmt.Errorf("%w: HostLock is nil", ErrHostLock)
 	}
-	if min < MinListenerPriority || max > MaxListenerPriority || min > max {
+	if minPriority < MinListenerPriority || maxPriority > MaxListenerPriority || minPriority > maxPriority {
 		return nil, fmt.Errorf("%w: [%d,%d] must be inside [%d,%d]",
-			ErrInvalidPriorityRange, min, max, MinListenerPriority, MaxListenerPriority)
+			ErrInvalidPriorityRange, minPriority, maxPriority, MinListenerPriority, MaxListenerPriority)
 	}
 	if maxAttempts < 1 {
-		return nil, fmt.Errorf("%w: max attempts must be positive", ErrInvalidPriorityRange)
+		return nil, fmt.Errorf("%w: maxPriority attempts must be positive", ErrInvalidPriorityRange)
 	}
-	return &PriorityAllocator{API: api, Listener: listener, Lock: lock, Min: min, Max: max, MaxAttempts: maxAttempts}, nil
+	return &PriorityAllocator{API: api, Listener: listener, Lock: lock, Min: minPriority, Max: maxPriority, MaxAttempts: maxAttempts}, nil
 }
 
 // EnsureRule is idempotent: if a rule for host already exists and is owned by
@@ -134,7 +135,8 @@ func (a *PriorityAllocator) EnsureRule(ctx context.Context, project, host, targe
 	if targetGroup == "" {
 		return 0, fmt.Errorf("%w: identity is empty", ErrInvalidTargetGroup)
 	}
-	if a == nil || a.API == nil || a.Lock == nil || a.Listener == "" || a.Min < MinListenerPriority || a.Max > MaxListenerPriority || a.Min > a.Max || a.MaxAttempts < 1 {
+	if a == nil || a.API == nil || a.Lock == nil || a.Listener == "" || a.Min < MinListenerPriority || a.Max > MaxListenerPriority || a.Min > a.Max ||
+		a.MaxAttempts < 1 {
 		return 0, fmt.Errorf("%w: allocator is not configured", ErrInvalidPriorityRange)
 	}
 
@@ -157,6 +159,10 @@ func (a *PriorityAllocator) EnsureRule(ctx context.Context, project, host, targe
 		}
 	}()
 
+	return a.ensureLockedRule(ctx, project, host, targetGroup)
+}
+
+func (a *PriorityAllocator) ensureLockedRule(ctx context.Context, project, host, targetGroup string) (int, error) {
 	var lastConflict error
 	for attempt := 0; attempt < a.MaxAttempts; attempt++ {
 		if err := ctx.Err(); err != nil {
@@ -258,8 +264,8 @@ func checkHostlessPrecedence(rules []Rule, priority int) error {
 	return nil
 }
 
-func freePriority(used map[int]struct{}, min, max int) (int, bool) {
-	for priority := min; priority <= max; priority++ {
+func freePriority(used map[int]struct{}, minPriority, maxPriority int) (int, bool) {
+	for priority := minPriority; priority <= maxPriority; priority++ {
 		if _, taken := used[priority]; !taken {
 			return priority, true
 		}

@@ -28,7 +28,7 @@ type staticFakes struct {
 	rollbackDeadline                                     bool
 }
 
-func (f *staticFakes) Resolve(_ context.Context, _ string, key string) (string, func() error, error) {
+func (f *staticFakes) Resolve(_ context.Context, _, key string) (string, func() error, error) {
 	f.calls = append(f.calls, "resolve:"+key)
 	if f.resolveErr != nil {
 		return "", nil, f.resolveErr
@@ -49,7 +49,7 @@ func (f *staticFakes) Resolve(_ context.Context, _ string, key string) (string, 
 	}
 	return dir, func() error { f.cleanupCount++; return os.RemoveAll(dir) }, nil
 }
-func (f *staticFakes) Upload(ctx context.Context, _ string, dir string) error {
+func (f *staticFakes) Upload(ctx context.Context, _, dir string) error {
 	f.uploads++
 	f.calls = append(f.calls, "upload")
 	if f.uploads == 2 {

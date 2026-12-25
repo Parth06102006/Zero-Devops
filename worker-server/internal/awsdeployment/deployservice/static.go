@@ -32,30 +32,14 @@ type StaticDependencies struct {
 // restoration when a previous build exists. First failures have no rollback.
 func DeployStatic(ctx context.Context, req domain.DeployRequest, deps StaticDependencies) (release domain.Release, err error) {
 	release = domain.Release{Project: req.Project, Version: req.Version, Type: domain.Static, ArtifactKey: req.ArtifactKey, Status: domain.StatusFailed}
-	if deps.Artifacts == nil || deps.Site == nil || deps.CDN == nil || deps.Endpoint == nil || deps.VersionChecker == nil || deps.Releases == nil || deps.RollbackTimeout <= 0 {
-		return release, errors.New("static: all dependencies and rollback timeout are required")
-	}
-	if req.Type != domain.Static || req.Version < 1 || req.DistPath != "" || req.ImageDigest != "" || req.BuildahPath != "" || req.DigestFile != "" {
-		return release, fmt.Errorf("%w: static deployment requires only a retained artifact", domain.ErrInvalidRequest)
-	}
-	if err := routing.ValidateProject(req.Project); err != nil {
+	if err := validateStaticRequest(req, deps); err != nil {
 		return release, err
 	}
-	if err := artifact.ValidateKey(req.ArtifactKey); err != nil {
+	previous, hasPrevious, err := previousStaticRelease(ctx, deps, req.Project)
+	if err != nil {
 		return release, err
 	}
-	previous, lookupErr := deps.Releases.LatestLive(ctx, req.Project)
-	if lookupErr != nil && !errors.Is(lookupErr, domain.ErrReleaseNotFound) {
-		return release, fmt.Errorf("static: read previous release: %w", lookupErr)
-	}
-	hasPrevious := lookupErr == nil
 	if hasPrevious {
-		if previous.Project != req.Project || previous.Type != domain.Static || previous.Status != domain.StatusLive || previous.Version < 1 || previous.ArtifactKey == "" {
-			return release, errors.New("static: invalid previous live release")
-		}
-		if err := artifact.ValidateKey(previous.ArtifactKey); err != nil {
-			return release, err
-		}
 		release.PreviousArtifactKey = previous.ArtifactKey
 		release.PreviousVersion = previous.Version
 	}
@@ -102,30 +86,15 @@ func DeployStatic(ctx context.Context, req domain.DeployRequest, deps StaticDepe
 			return release, fmt.Errorf("static: validate rollback build: %w", err)
 		}
 	}
-	activate := func(ctx context.Context, dir string, version int) error {
-		if err := deps.Site.Upload(ctx, req.Project, dir); err != nil {
-			return fmt.Errorf("upload static build: %w", err)
-		}
-		if err := deps.CDN.InvalidateProject(ctx, req.Project); err != nil {
-			return fmt.Errorf("invalidate static build: %w", err)
-		}
-		served, err := deps.VersionChecker.Version(ctx, endpoint)
-		if err != nil {
-			return fmt.Errorf("verify static build: %w", err)
-		}
-		if served != strconv.Itoa(version) {
-			return fmt.Errorf("static version mismatch: got %q, want %d", served, version)
-		}
-		return nil
-	}
-	if cause := activate(ctx, dir, req.Version); cause != nil {
+	if cause := activateStatic(ctx, deps, req.Project, endpoint, dir, req.Version); cause != nil {
 		if !hasPrevious {
 			return release, fmt.Errorf("%w: first static activation may have applied: %w", domain.ErrRecoveryRequired, cause)
 		}
 		rollbackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), deps.RollbackTimeout)
 		defer cancel()
-		if rollbackErr := activate(rollbackCtx, previousDir, previous.Version); rollbackErr != nil {
-			return release, fmt.Errorf("%w: %w: restore previous static artifact: %w; original error: %w", domain.ErrRecoveryRequired, domain.ErrRollbackFailed, rollbackErr, cause)
+		if rollbackErr := activateStatic(rollbackCtx, deps, req.Project, endpoint, previousDir, previous.Version); rollbackErr != nil {
+			return release, fmt.Errorf("%w: %w: restore previous static artifact: %w; original error: %w", domain.ErrRecoveryRequired,
+				domain.ErrRollbackFailed, rollbackErr, cause)
 		}
 		release.Status = domain.StatusRolledback
 		if pruneErr := deps.Site.Prune(rollbackCtx, req.Project, previousDir); pruneErr != nil {
@@ -140,4 +109,56 @@ func DeployStatic(ctx context.Context, req domain.DeployRequest, deps StaticDepe
 		return release, fmt.Errorf("static: prune verified build: %w", err)
 	}
 	return release, nil
+}
+
+func validateStaticRequest(req domain.DeployRequest, deps StaticDependencies) error {
+	if deps.Artifacts == nil || deps.Site == nil || deps.CDN == nil || deps.Endpoint == nil || deps.VersionChecker == nil || deps.Releases == nil ||
+		deps.RollbackTimeout <= 0 {
+		return errors.New("static: all dependencies and rollback timeout are required")
+	}
+	if req.Type != domain.Static || req.Version < 1 || req.DistPath != "" || req.ImageDigest != "" || req.BuildahPath != "" || req.DigestFile != "" {
+		return fmt.Errorf("%w: static deployment requires only a retained artifact", domain.ErrInvalidRequest)
+	}
+	if err := routing.ValidateProject(req.Project); err != nil {
+		return err
+	}
+	if err := artifact.ValidateKey(req.ArtifactKey); err != nil {
+		return err
+	}
+	return nil
+}
+
+func activateStatic(ctx context.Context, deps StaticDependencies, project, endpoint, dir string, version int) error {
+	if err := deps.Site.Upload(ctx, project, dir); err != nil {
+		return fmt.Errorf("upload static build: %w", err)
+	}
+	if err := deps.CDN.InvalidateProject(ctx, project); err != nil {
+		return fmt.Errorf("invalidate static build: %w", err)
+	}
+	served, err := deps.VersionChecker.Version(ctx, endpoint)
+	if err != nil {
+		return fmt.Errorf("verify static build: %w", err)
+	}
+	if served != strconv.Itoa(version) {
+		return fmt.Errorf("static version mismatch: got %q, want %d", served, version)
+	}
+	return nil
+}
+
+func previousStaticRelease(ctx context.Context, deps StaticDependencies, project string) (domain.Release, bool, error) {
+	previous, lookupErr := deps.Releases.LatestLive(ctx, project)
+	if lookupErr != nil && !errors.Is(lookupErr, domain.ErrReleaseNotFound) {
+		return domain.Release{}, false, fmt.Errorf("static: read previous release: %w", lookupErr)
+	}
+	hasPrevious := lookupErr == nil
+	if hasPrevious {
+		if previous.Project != project || previous.Type != domain.Static || previous.Status != domain.StatusLive || previous.Version < 1 ||
+			previous.ArtifactKey == "" {
+			return domain.Release{}, false, errors.New("static: invalid previous live release")
+		}
+		if err := artifact.ValidateKey(previous.ArtifactKey); err != nil {
+			return domain.Release{}, false, err
+		}
+	}
+	return previous, hasPrevious, nil
 }

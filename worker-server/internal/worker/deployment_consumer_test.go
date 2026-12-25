@@ -23,7 +23,7 @@ func (a *fakeAcknowledger) Ack(_ uint64, _ bool) error {
 	a.acks++
 	return nil
 }
-func (a *fakeAcknowledger) Nack(_ uint64, _ bool, requeue bool) error {
+func (a *fakeAcknowledger) Nack(_ uint64, _, requeue bool) error {
 	a.calls++
 	a.nacks++
 	a.requeue = requeue

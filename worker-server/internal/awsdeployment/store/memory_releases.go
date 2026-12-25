@@ -10,12 +10,14 @@ import (
 // ErrReleaseNotFound is retained as an alias for existing store callers.
 var ErrReleaseNotFound = domain.ErrReleaseNotFound
 
+// MemoryReleases stores release records in process memory.
 type MemoryReleases struct {
 	mu         sync.RWMutex
 	releases   map[string][]domain.Release
 	latestLive map[string]domain.Release
 }
 
+// NewMemoryReleases creates an empty in-memory release store.
 func NewMemoryReleases() *MemoryReleases {
 	return &MemoryReleases{
 		releases:   make(map[string][]domain.Release),
@@ -23,6 +25,7 @@ func NewMemoryReleases() *MemoryReleases {
 	}
 }
 
+// Save records a release attempt.
 func (s *MemoryReleases) Save(_ context.Context, release domain.Release) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -46,6 +49,7 @@ func (s *MemoryReleases) Save(_ context.Context, release domain.Release) error {
 	return nil
 }
 
+// LatestLive returns the project's live release.
 func (s *MemoryReleases) LatestLive(_ context.Context, project string) (domain.Release, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -55,17 +59,20 @@ func (s *MemoryReleases) LatestLive(_ context.Context, project string) (domain.R
 	return domain.Release{}, ErrReleaseNotFound
 }
 
+// GetAttempt returns the release for a specific build.
 func (s *MemoryReleases) GetAttempt(_ context.Context, project string, version int) (domain.Release, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	for _, release := range s.releases[project] {
+	for index := range s.releases[project] {
+		release := &s.releases[project][index]
 		if release.Version == version {
-			return release, nil
+			return *release, nil
 		}
 	}
 	return domain.Release{}, ErrReleaseNotFound
 }
 
+// GetLatest returns the latest release for a project.
 func (s *MemoryReleases) GetLatest(_ context.Context, project string) (domain.Release, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()

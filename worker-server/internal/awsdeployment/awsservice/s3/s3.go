@@ -29,6 +29,12 @@ import (
 	"Zero_Devops/worker_server/internal/awsdeployment/routing"
 )
 
+const maxPruneKeys = 100000
+
+const versionFilename = "version.json"
+
+const indexFilename = "index.html"
+
 type api interface {
 	Options() awss3.Options
 	HeadBucket(context.Context, *awss3.HeadBucketInput, ...func(*awss3.Options)) (*awss3.HeadBucketOutput, error)
@@ -53,6 +59,8 @@ type Config struct {
 	TempRoot                       string
 	Limits                         artifact.Limits
 }
+
+// Store implements storage operations for the deployment worker.
 type Store struct {
 	client api
 	cfg    Config
@@ -73,7 +81,8 @@ func validPrefix(prefix string) bool {
 	return true
 }
 func validBucket(bucket string) bool {
-	return bucketName.MatchString(bucket) && !strings.Contains(bucket, "..") && !strings.Contains(bucket, ".-") && !strings.Contains(bucket, "-.") && !strings.Contains(bucket, "--x-s3")
+	return bucketName.MatchString(bucket) && !strings.Contains(bucket, "..") && !strings.Contains(bucket, ".-") && !strings.Contains(bucket, "-.") &&
+		!strings.Contains(bucket, "--x-s3")
 }
 
 // New verifies identity and read-only bucket owner/region metadata. Construction
@@ -92,31 +101,53 @@ func New(ctx context.Context, cfg Config, sdk aws.Config) (*Store, error) {
 	}
 	return newWithClients(ctx, cfg, awss3.NewFromConfig(sdk, endpoint), sts.NewFromConfig(sdk, stsEndpoint))
 }
+func validExtractionLimits(limits artifact.Limits) bool {
+	return limits.ArchiveBytes >= 1 && limits.ArchiveBytes <= 1<<30 && limits.ExpandedBytes >= 1 &&
+		limits.ExpandedBytes <= 1<<30 && limits.Entries >= 1 && limits.Entries <= 10000
+}
+
 func newWithClients(ctx context.Context, cfg Config, client api, identity identityAPI) (*Store, error) {
-	if client == nil || identity == nil || len(cfg.AccountID) != 12 || strings.Trim(cfg.AccountID, "0123456789") != "" || cfg.Region == "" || client.Options().Region != cfg.Region || strings.HasPrefix(cfg.Region, "cn-") || strings.HasPrefix(cfg.Region, "us-gov-") || !validBucket(cfg.ArtifactBucket) || !validBucket(cfg.SiteBucket) || cfg.ArtifactBucket == cfg.SiteBucket || !validPrefix(cfg.ArtifactPrefix) || !validPrefix(cfg.SitePrefix) || cfg.Limits.ArchiveBytes < 1 || cfg.Limits.ArchiveBytes > 1<<30 || cfg.Limits.ExpandedBytes < 1 || cfg.Limits.ExpandedBytes > 1<<30 || cfg.Limits.Entries < 1 || cfg.Limits.Entries > 10000 {
+	if client == nil || identity == nil || len(cfg.AccountID) != 12 || strings.Trim(cfg.AccountID, "0123456789") != "" || cfg.Region == "" ||
+		client.Options().Region != cfg.Region || strings.HasPrefix(cfg.Region, "cn-") || strings.HasPrefix(cfg.Region, "us-gov-") ||
+		!validBucket(cfg.ArtifactBucket) || !validBucket(cfg.SiteBucket) || cfg.ArtifactBucket == cfg.SiteBucket || !validPrefix(cfg.ArtifactPrefix) ||
+		!validPrefix(cfg.SitePrefix) || !validExtractionLimits(cfg.Limits) {
 		return nil, errors.New("s3: invalid clients, account, region, distinct buckets, prefixes or extraction limits")
 	}
+	if err := verifyCaller(ctx, identity, cfg.AccountID); err != nil {
+		return nil, err
+	}
+	if err := verifyBuckets(ctx, client, cfg); err != nil {
+		return nil, err
+	}
+	return &Store{client: client, cfg: cfg}, nil
+}
+
+func verifyCaller(ctx context.Context, identity identityAPI, accountID string) error {
 	out, err := identity.GetCallerIdentity(ctx, &sts.GetCallerIdentityInput{})
 	if err != nil {
-		return nil, fmt.Errorf("s3: verify caller identity: %w", err)
+		return fmt.Errorf("s3: verify caller identity: %w", err)
 	}
-	if out == nil || aws.ToString(out.Account) != cfg.AccountID {
-		return nil, errors.New("s3: caller account mismatch")
+	if out == nil || aws.ToString(out.Account) != accountID {
+		return errors.New("s3: caller account mismatch")
 	}
 	id, err := arn.Parse(aws.ToString(out.Arn))
-	if err != nil || id.Partition != "aws" || id.AccountID != cfg.AccountID || (id.Service != "sts" && id.Service != "iam") {
-		return nil, errors.New("s3: caller ARN mismatch")
+	if err != nil || id.Partition != "aws" || id.AccountID != accountID || (id.Service != "sts" && id.Service != "iam") {
+		return errors.New("s3: caller ARN mismatch")
 	}
+	return nil
+}
+
+func verifyBuckets(ctx context.Context, client api, cfg Config) error {
 	for _, bucket := range []string{cfg.ArtifactBucket, cfg.SiteBucket} {
 		out, err := client.HeadBucket(ctx, &awss3.HeadBucketInput{Bucket: aws.String(bucket), ExpectedBucketOwner: aws.String(cfg.AccountID)})
 		if err != nil {
-			return nil, fmt.Errorf("s3: verify bucket owner: %w", err)
+			return fmt.Errorf("s3: verify bucket owner: %w", err)
 		}
 		if out == nil || aws.ToString(out.BucketRegion) != cfg.Region {
-			return nil, errors.New("s3: bucket region mismatch")
+			return errors.New("s3: bucket region mismatch")
 		}
 	}
-	return &Store{client: client, cfg: cfg}, nil
+	return nil
 }
 
 // Resolve fetches only a retained project artifact, asserts bucket ownership,
@@ -126,14 +157,15 @@ func (s *Store) Resolve(ctx context.Context, project, key string) (string, func(
 	if err != nil {
 		return "", nil, err
 	}
-	out, err := s.client.GetObject(ctx, &awss3.GetObjectInput{Bucket: aws.String(s.cfg.ArtifactBucket), Key: aws.String(key), ExpectedBucketOwner: aws.String(s.cfg.AccountID)})
+	out, err := s.client.GetObject(ctx, &awss3.GetObjectInput{Bucket: aws.String(s.cfg.ArtifactBucket), Key: aws.String(key),
+		ExpectedBucketOwner: aws.String(s.cfg.AccountID)})
 	if err != nil {
 		return "", nil, fmt.Errorf("s3: get retained artifact: %w", err)
 	}
 	if out == nil || out.Body == nil {
 		return "", nil, errors.New("s3: empty artifact response")
 	}
-	defer out.Body.Close()
+	defer func() { _ = out.Body.Close() }()
 	if aws.ToInt64(out.ContentLength) > s.cfg.Limits.ArchiveBytes {
 		return "", nil, errors.New("s3: artifact exceeds configured input limit")
 	}
@@ -168,11 +200,25 @@ type file struct {
 	size                       int64
 }
 
+func safeManifestPath(rel string) bool {
+	for _, part := range strings.Split(rel, "/") {
+		if !keyName.MatchString(part) || part == "." || part == ".." {
+			return false
+		}
+	}
+	return true
+}
+
 func manifest(ctx context.Context, dir string) ([]file, error) {
 	info, err := os.Lstat(dir)
 	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
 		return nil, errors.New("s3: private regular build directory required")
 	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = root.Close() }()
 	var files []file
 	var total int64
 	err = filepath.WalkDir(dir, func(name string, entry fs.DirEntry, walkErr error) error {
@@ -193,12 +239,10 @@ func manifest(ctx context.Context, dir string) ([]file, error) {
 			return err
 		}
 		rel = filepath.ToSlash(rel)
-		for _, part := range strings.Split(rel, "/") {
-			if !keyName.MatchString(part) || part == "." || part == ".." {
-				return errors.New("s3: unsafe build filename")
-			}
+		if !safeManifestPath(rel) {
+			return errors.New("s3: unsafe build filename")
 		}
-		f, err := os.Open(name)
+		f, err := root.Open(rel)
 		if err != nil {
 			return err
 		}
@@ -223,10 +267,10 @@ func manifest(ctx context.Context, dir string) ([]file, error) {
 	}
 	// All assets, then version.json, then index.html as the final activation.
 	rank := func(name string) int {
-		if name == "index.html" {
+		if name == indexFilename {
 			return 2
 		}
-		if name == "version.json" {
+		if name == versionFilename {
 			return 1
 		}
 		return 0
@@ -263,7 +307,8 @@ func (s *Store) Upload(ctx context.Context, project, dir string) error {
 			return err
 		}
 		key := prefix + f.relative
-		head, err := s.client.HeadObject(ctx, &awss3.HeadObjectInput{Bucket: aws.String(s.cfg.SiteBucket), Key: aws.String(key), ExpectedBucketOwner: aws.String(s.cfg.AccountID)})
+		head, err := s.client.HeadObject(ctx, &awss3.HeadObjectInput{Bucket: aws.String(s.cfg.SiteBucket), Key: aws.String(key),
+			ExpectedBucketOwner: aws.String(s.cfg.AccountID)})
 		if err == nil {
 			if head == nil {
 				return errors.New("s3: empty head-object response")
@@ -285,7 +330,9 @@ func (s *Store) Upload(ctx context.Context, project, dir string) error {
 		if contentType == "" {
 			contentType = "application/octet-stream"
 		}
-		_, putErr := s.client.PutObject(ctx, &awss3.PutObjectInput{Bucket: aws.String(s.cfg.SiteBucket), Key: aws.String(key), ExpectedBucketOwner: aws.String(s.cfg.AccountID), Body: body, ContentLength: aws.Int64(f.size), ContentType: aws.String(contentType), CacheControl: aws.String("no-cache"), Metadata: map[string]string{"deployer-sha256": f.digest}})
+		_, putErr := s.client.PutObject(ctx, &awss3.PutObjectInput{Bucket: aws.String(s.cfg.SiteBucket), Key: aws.String(key),
+			ExpectedBucketOwner: aws.String(s.cfg.AccountID), Body: body, ContentLength: aws.Int64(f.size), ContentType: aws.String(contentType),
+			CacheControl: aws.String("no-cache"), Metadata: map[string]string{"deployer-sha256": f.digest}})
 		if err := errors.Join(putErr, body.Close()); err != nil {
 			return fmt.Errorf("s3: upload site object (may have applied): %w", err)
 		}
@@ -314,7 +361,8 @@ func (s *Store) Prune(ctx context.Context, project, dir string) error {
 	seenTokens := map[string]bool{}
 	var token *string
 	for {
-		out, err := s.client.ListObjectsV2(ctx, &awss3.ListObjectsV2Input{Bucket: aws.String(s.cfg.SiteBucket), Prefix: aws.String(prefix), ExpectedBucketOwner: aws.String(s.cfg.AccountID), ContinuationToken: token})
+		out, err := s.client.ListObjectsV2(ctx, &awss3.ListObjectsV2Input{Bucket: aws.String(s.cfg.SiteBucket), Prefix: aws.String(prefix),
+			ExpectedBucketOwner: aws.String(s.cfg.AccountID), ContinuationToken: token})
 		if err != nil {
 			return fmt.Errorf("s3: list site objects: %w", err)
 		}
@@ -327,7 +375,7 @@ func (s *Store) Prune(ctx context.Context, project, dir string) error {
 				return errors.New("s3: foreign or repeated object in site listing")
 			}
 			seenKeys[key] = true
-			if len(seenKeys) > 100000 {
+			if len(seenKeys) > maxPruneKeys {
 				return errors.New("s3: too many site objects to prune safely")
 			}
 			if !keep[key] {
@@ -347,8 +395,14 @@ func (s *Store) Prune(ctx context.Context, project, dir string) error {
 		seenTokens[next] = true
 		token = aws.String(next)
 	}
-	for start := 0; start < len(stale); start += 1000 {
-		out, err := s.client.DeleteObjects(ctx, &awss3.DeleteObjectsInput{Bucket: aws.String(s.cfg.SiteBucket), ExpectedBucketOwner: aws.String(s.cfg.AccountID), Delete: &types.Delete{Objects: stale[start:min(start+1000, len(stale))], Quiet: aws.Bool(true)}})
+	return s.deleteStaleObjects(ctx, stale)
+}
+
+func (s *Store) deleteStaleObjects(ctx context.Context, stale []types.ObjectIdentifier) error {
+	const maxDeleteBatch = 1000
+	for start := 0; start < len(stale); start += maxDeleteBatch {
+		out, err := s.client.DeleteObjects(ctx, &awss3.DeleteObjectsInput{Bucket: aws.String(s.cfg.SiteBucket),
+			ExpectedBucketOwner: aws.String(s.cfg.AccountID), Delete: &types.Delete{Objects: stale[start:min(start+maxDeleteBatch, len(stale))], Quiet: aws.Bool(true)}})
 		if err != nil {
 			return fmt.Errorf("s3: prune stale objects: %w", err)
 		}

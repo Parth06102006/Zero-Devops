@@ -13,6 +13,11 @@ import (
 	"strings"
 )
 
+const (
+	privateExportMode     = 0o700
+	privateExportFileMode = 0o600
+)
+
 type buildahCommand interface {
 	Output(context.Context, ...string) (string, error)
 	Run(context.Context, ...string) error
@@ -90,7 +95,7 @@ func copyStaticTree(ctx context.Context, source, destination string) (retErr err
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	if err := os.MkdirAll(destination, 0o700); err != nil {
+	if err := os.MkdirAll(destination, privateExportMode); err != nil {
 		return err
 	}
 	defer func() {
@@ -98,6 +103,16 @@ func copyStaticTree(ctx context.Context, source, destination string) (retErr err
 			retErr = errors.Join(retErr, os.RemoveAll(destination))
 		}
 	}()
+	sourceRoot, err := os.OpenRoot(source)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = sourceRoot.Close() }()
+	destinationRoot, err := os.OpenRoot(destination)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = destinationRoot.Close() }()
 	return filepath.WalkDir(source, func(filename string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
@@ -119,20 +134,19 @@ func copyStaticTree(ctx context.Context, source, destination string) (retErr err
 		if rel == "." {
 			return nil
 		}
-		target := filepath.Join(destination, rel)
 		if entry.IsDir() {
-			return os.MkdirAll(target, 0o700)
+			return destinationRoot.MkdirAll(rel, privateExportMode)
 		}
 		if !info.Mode().IsRegular() {
 			return errors.New("static image output cannot contain special files")
 		}
-		input, err := os.Open(filename)
+		input, err := sourceRoot.Open(rel)
 		if err != nil {
 			return err
 		}
-		output, err := os.OpenFile(target, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		output, err := destinationRoot.OpenFile(rel, os.O_CREATE|os.O_EXCL|os.O_WRONLY, privateExportFileMode)
 		if err != nil {
-			return err
+			return errors.Join(err, input.Close())
 		}
 		_, copyErr := io.Copy(output, input)
 		inputCloseErr := input.Close()

@@ -49,7 +49,7 @@ func TestLocalStackS3ArtifactResolveAndSiteUpload(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer body.Close()
+	defer func() { _ = body.Close() }()
 	key := "artifacts/" + project + "/sha256-" + digest + ".tar.gz"
 	archiveInfo, err := body.Stat()
 	if err != nil {

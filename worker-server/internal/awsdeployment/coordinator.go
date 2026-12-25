@@ -10,8 +10,12 @@ import (
 	"Zero_Devops/worker_server/internal/deploymentqueue"
 )
 
+const projectUnlockTimeout = 10 * time.Second
+
 var (
-	ErrStaleGeneration    = errors.New("deployment request is older than the latest accepted generation")
+	// ErrStaleGeneration indicates a request superseded by a newer build.
+	ErrStaleGeneration = errors.New("deployment request is older than the latest accepted generation")
+	// ErrDeploymentConflict indicates that the build identity already belongs to another release.
 	ErrDeploymentConflict = errors.New("deployment ID or build number conflicts with persisted release")
 )
 
@@ -34,11 +38,15 @@ type Coordinator struct {
 	Dynamic dynamicDeployer
 }
 
+// Deploy deploys a queued release under the project lock.
 func (c *Coordinator) Deploy(ctx context.Context, request deploymentqueue.RequestV1) (domain.Release, error) {
 	return c.DeployWithAdmission(ctx, request, nil)
 }
 
-func (c *Coordinator) DeployWithAdmission(ctx context.Context, request deploymentqueue.RequestV1, onDeploying func() error) (release domain.Release, retErr error) {
+// DeployWithAdmission calls onDeploying for a new release before persisting its pending state.
+func (c *Coordinator) DeployWithAdmission(
+	ctx context.Context, request deploymentqueue.RequestV1, onDeploying func() error,
+) (release domain.Release, retErr error) {
 	if c == nil || c.State == nil {
 		return release, errors.New("deployment coordinator is not configured")
 	}
@@ -54,7 +62,7 @@ func (c *Coordinator) DeployWithAdmission(ctx context.Context, request deploymen
 		if retainLock {
 			return
 		}
-		unlockCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		unlockCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), projectUnlockTimeout)
 		defer cancel()
 		if err := c.State.Unlock(unlockCtx, project); err != nil {
 			retErr = errors.Join(retErr, fmt.Errorf("release project lock: %w", err))
@@ -79,18 +87,10 @@ func (c *Coordinator) DeployWithAdmission(ctx context.Context, request deploymen
 	if err != nil && !errors.Is(err, domain.ErrReleaseNotFound) {
 		return release, fmt.Errorf("read latest deployment: %w", err)
 	}
-	if err == nil && (latest.Generation > request.Generation || (latest.Generation == request.Generation && latest.Version > int(request.BuildNumber))) {
+	if err == nil && supersedesRequest(latest, request) {
 		return release, ErrStaleGeneration
 	}
 
-	deployRequest := domain.DeployRequest{
-		Project: project, Version: int(request.BuildNumber),
-	}
-	if request.Type == deploymentqueue.TypeStatic {
-		deployRequest.Type, deployRequest.ArtifactKey = domain.Static, request.ArtifactKey
-	} else {
-		deployRequest.Type, deployRequest.ImageDigest = domain.Dynamic, request.ImageDigest
-	}
 	if onDeploying != nil {
 		if err := onDeploying(); err != nil {
 			return release, fmt.Errorf("publish deploying status: %w", err)
@@ -102,6 +102,33 @@ func (c *Coordinator) DeployWithAdmission(ctx context.Context, request deploymen
 		return release, fmt.Errorf("persist pending deployment: %w", err)
 	}
 
+	release, deployErr := c.deploy(ctx, request)
+	release = normalizeRelease(release, request, deployErr)
+	if errors.Is(deployErr, domain.ErrRecoveryRequired) {
+		retainLock = true
+	}
+	if err := c.State.Save(ctx, release); err != nil {
+		retainLock = true
+		return release, fmt.Errorf("persist deployment result: %w", err)
+	}
+	return release, deployErr
+}
+
+func supersedesRequest(latest domain.Release, request deploymentqueue.RequestV1) bool {
+	return latest.Generation > request.Generation ||
+		(latest.Generation == request.Generation && latest.Version > int(request.BuildNumber))
+}
+
+func (c *Coordinator) deploy(ctx context.Context, request deploymentqueue.RequestV1) (domain.Release, error) {
+	deployRequest := domain.DeployRequest{
+		Project: request.ProjectKey, Version: int(request.BuildNumber),
+	}
+	if request.Type == deploymentqueue.TypeStatic {
+		deployRequest.Type, deployRequest.ArtifactKey = domain.Static, request.ArtifactKey
+	} else {
+		deployRequest.Type, deployRequest.ImageDigest = domain.Dynamic, request.ImageDigest
+	}
+	var release domain.Release
 	var deployErr error
 	switch request.Type {
 	case deploymentqueue.TypeStatic:
@@ -117,22 +144,12 @@ func (c *Coordinator) DeployWithAdmission(ctx context.Context, request deploymen
 			release, deployErr = c.Dynamic.DeployDynamic(ctx, deployRequest)
 		}
 	}
-	release = normalizeRelease(release, request, deployErr)
-	if errors.Is(deployErr, domain.ErrRecoveryRequired) {
-		retainLock = true
-	}
-	if err := c.State.Save(ctx, release); err != nil {
-		retainLock = true
-		return release, fmt.Errorf("persist deployment result: %w", err)
-	}
-	if deployErr != nil {
-		return release, deployErr
-	}
-	return release, nil
+	return release, deployErr
 }
 
 func sameRequest(release domain.Release, request deploymentqueue.RequestV1) bool {
-	if release.DeploymentID != request.DeploymentID || release.Project != request.ProjectKey || release.Version != int(request.BuildNumber) || release.Generation != request.Generation {
+	if release.DeploymentID != request.DeploymentID || release.Project != request.ProjectKey || release.Version != int(request.BuildNumber) ||
+		release.Generation != request.Generation {
 		return false
 	}
 	if request.Type == deploymentqueue.TypeStatic {

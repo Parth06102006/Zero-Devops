@@ -25,6 +25,10 @@ import (
 	"Zero_Devops/worker_server/internal/awsdeployment/routing"
 )
 
+const ownerAttribute = "owner"
+
+const lockStateAcquiring = "acquiring"
+
 type api interface {
 	Options() ddb.Options
 	DescribeTable(context.Context, *ddb.DescribeTableInput, ...func(*ddb.Options)) (*ddb.DescribeTableOutput, error)
@@ -36,6 +40,8 @@ type api interface {
 type identityAPI interface {
 	GetCallerIdentity(context.Context, *sts.GetCallerIdentityInput, ...func(*sts.Options)) (*sts.GetCallerIdentityOutput, error)
 }
+
+// Config defines the settings required by this adapter.
 type Config struct{ AccountID, Region, Table, Namespace, EndpointURL string }
 
 // Store uses a string pk/sk table, strongly consistent reads, atomic latest/live
@@ -63,38 +69,54 @@ func New(ctx context.Context, cfg Config, sdk aws.Config) (*Store, error) {
 	return newWithClients(ctx, cfg, ddb.NewFromConfig(sdk, endpoint), sts.NewFromConfig(sdk, stsEndpoint))
 }
 func newWithClients(ctx context.Context, cfg Config, client api, identity identityAPI) (*Store, error) {
-	if client == nil || identity == nil || len(cfg.AccountID) != 12 || strings.Trim(cfg.AccountID, "0123456789") != "" || cfg.Region == "" || strings.HasPrefix(cfg.Region, "cn-") || strings.HasPrefix(cfg.Region, "us-gov-") || client.Options().Region != cfg.Region || len(cfg.Table) < 3 || len(cfg.Table) > 255 || strings.Trim(cfg.Table, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-") != "" || cfg.Namespace == "" || len(cfg.Namespace) > 40 || strings.Trim(cfg.Namespace, "abcdefghijklmnopqrstuvwxyz0123456789-") != "" {
+	if client == nil || identity == nil || len(cfg.AccountID) != 12 || strings.Trim(cfg.AccountID, "0123456789") != "" || cfg.Region == "" ||
+		strings.HasPrefix(cfg.Region, "cn-") || strings.HasPrefix(cfg.Region, "us-gov-") || client.Options().Region != cfg.Region || len(cfg.Table) < 3 ||
+		len(cfg.Table) > 255 || strings.Trim(cfg.Table, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-") != "" ||
+		cfg.Namespace == "" || len(cfg.Namespace) > 40 || strings.Trim(cfg.Namespace, "abcdefghijklmnopqrstuvwxyz0123456789-") != "" {
 		return nil, errors.New("dynamodb: invalid clients, account, region, table or namespace")
 	}
+	if err := verifyCaller(ctx, identity, cfg.AccountID); err != nil {
+		return nil, err
+	}
+	if err := verifyTable(ctx, client, cfg); err != nil {
+		return nil, err
+	}
+	return &Store{client: client, cfg: cfg, held: map[string]string{}}, nil
+}
+func verifyCaller(ctx context.Context, identity identityAPI, accountID string) error {
 	out, err := identity.GetCallerIdentity(ctx, &sts.GetCallerIdentityInput{})
 	if err != nil {
-		return nil, fmt.Errorf("dynamodb: verify caller: %w", err)
+		return fmt.Errorf("dynamodb: verify caller: %w", err)
 	}
-	if out == nil || aws.ToString(out.Account) != cfg.AccountID {
-		return nil, errors.New("dynamodb: caller account mismatch")
+	if out == nil || aws.ToString(out.Account) != accountID {
+		return errors.New("dynamodb: caller account mismatch")
 	}
 	id, err := arn.Parse(aws.ToString(out.Arn))
-	if err != nil || id.Partition != "aws" || id.AccountID != cfg.AccountID || (id.Service != "sts" && id.Service != "iam") {
-		return nil, errors.New("dynamodb: caller ARN mismatch")
+	if err != nil || id.Partition != "aws" || id.AccountID != accountID || (id.Service != "sts" && id.Service != "iam") {
+		return errors.New("dynamodb: caller ARN mismatch")
 	}
+	return nil
+}
+
+func verifyTable(ctx context.Context, client api, cfg Config) error {
 	described, err := client.DescribeTable(ctx, &ddb.DescribeTableInput{TableName: aws.String(cfg.Table)})
 	if err != nil {
-		return nil, fmt.Errorf("dynamodb: describe table: %w", err)
+		return fmt.Errorf("dynamodb: describe table: %w", err)
 	}
 	if described == nil || described.Table == nil {
-		return nil, errors.New("dynamodb: empty table metadata")
+		return errors.New("dynamodb: empty table metadata")
 	}
 	t := described.Table
 	want := "arn:aws:dynamodb:" + cfg.Region + ":" + cfg.AccountID + ":table/" + cfg.Table
 	if aws.ToString(t.TableArn) != want || aws.ToString(t.TableName) != cfg.Table || t.TableStatus != types.TableStatusActive || len(t.KeySchema) != 2 {
-		return nil, errors.New("dynamodb: table identity or schema mismatch")
+		return errors.New("dynamodb: table identity or schema mismatch")
 	}
 	keys := map[string]types.KeyType{}
 	for _, k := range t.KeySchema {
 		keys[aws.ToString(k.AttributeName)] = k.KeyType
 	}
 	if keys["pk"] != types.KeyTypeHash || keys["sk"] != types.KeyTypeRange {
-		return nil, errors.New("dynamodb: string pk/sk table required")
+		return errors.New("dynamodb: string pk/sk table required")
 	}
 	for _, name := range []string{"pk", "sk"} {
 		found := false
@@ -104,11 +126,12 @@ func newWithClients(ctx context.Context, cfg Config, client api, identity identi
 			}
 		}
 		if !found {
-			return nil, errors.New("dynamodb: key attributes must be strings")
+			return errors.New("dynamodb: key attributes must be strings")
 		}
 	}
-	return &Store{client: client, cfg: cfg, held: map[string]string{}}, nil
+	return nil
 }
+
 func str(v string) types.AttributeValue { return &types.AttributeValueMemberS{Value: v} }
 func (s *Store) key(pk, sk string) map[string]types.AttributeValue {
 	return map[string]types.AttributeValue{"pk": str(s.cfg.Namespace + "#" + pk), "sk": str(sk)}
@@ -122,7 +145,8 @@ func (s *Store) Save(ctx context.Context, r domain.Release) error {
 	if err := routing.ValidateProject(r.Project); err != nil {
 		return err
 	}
-	if r.DeploymentID == "" || r.Generation < 1 || r.Version < 1 || (r.Type != domain.Static && r.Type != domain.Dynamic) || (r.Status != domain.StatusPending && r.Status != domain.StatusFailed && r.Status != domain.StatusLive && r.Status != domain.StatusRolledback) {
+	if r.DeploymentID == "" || r.Generation < 1 || r.Version < 1 || (r.Type != domain.Static && r.Type != domain.Dynamic) ||
+		(r.Status != domain.StatusPending && r.Status != domain.StatusFailed && r.Status != domain.StatusLive && r.Status != domain.StatusRolledback) {
 		return errors.New("dynamodb: invalid release")
 	}
 	data, err := attributevalue.Marshal(r)
@@ -136,7 +160,7 @@ func (s *Store) Save(ctx context.Context, r domain.Release) error {
 	s.mu.Lock()
 	owner := s.held[r.Project]
 	s.mu.Unlock()
-	if owner == "" || owner == "acquiring" {
+	if owner == "" || owner == lockStateAcquiring {
 		return errors.New("dynamodb: saving requires a locally owned project lock")
 	}
 	// Database fencing prevents a delayed old transaction from committing
@@ -145,7 +169,7 @@ func (s *Store) Save(ctx context.Context, r domain.Release) error {
 	items = append(items, types.TransactWriteItem{ConditionCheck: &types.ConditionCheck{
 		TableName: aws.String(s.tableName()), Key: s.key("lock#project#"+r.Project, "lock"),
 		ConditionExpression:       aws.String("#owner = :owner"),
-		ExpressionAttributeNames:  map[string]string{"#owner": "owner"},
+		ExpressionAttributeNames:  map[string]string{"#owner": ownerAttribute},
 		ExpressionAttributeValues: map[string]types.AttributeValue{":owner": str(owner)},
 	}})
 	for _, sk := range keys {
@@ -185,12 +209,18 @@ func (s *Store) read(ctx context.Context, project, sk string) (domain.Release, e
 	}
 	return r, nil
 }
+
+// LatestLive returns the current live release for the project.
 func (s *Store) LatestLive(ctx context.Context, project string) (domain.Release, error) {
 	return s.read(ctx, project, "live")
 }
+
+// GetLatest returns the latest recorded release for the project.
 func (s *Store) GetLatest(ctx context.Context, project string) (domain.Release, error) {
 	return s.read(ctx, project, "latest")
 }
+
+// GetAttempt loads the release recorded for the requested build.
 func (s *Store) GetAttempt(ctx context.Context, project string, version int) (domain.Release, error) {
 	if version < 1 {
 		return domain.Release{}, domain.ErrInvalidVersion
@@ -210,8 +240,9 @@ func (s *Store) acquire(ctx context.Context, resource string) (string, error) {
 		return "", err
 	}
 	item := s.key("lock#"+resource, "lock")
-	item["owner"] = str(owner)
-	_, err = s.client.PutItem(ctx, &ddb.PutItemInput{TableName: aws.String(s.tableName()), Item: item, ConditionExpression: aws.String("attribute_not_exists(pk)")})
+	item[ownerAttribute] = str(owner)
+	_, err = s.client.PutItem(ctx, &ddb.PutItemInput{TableName: aws.String(s.tableName()), Item: item,
+		ConditionExpression: aws.String("attribute_not_exists(pk)")})
 	if err != nil {
 		var conflict *types.ConditionalCheckFailedException
 		if errors.As(err, &conflict) {
@@ -224,12 +255,16 @@ func (s *Store) acquire(ctx context.Context, resource string) (string, error) {
 	return owner, nil
 }
 func (s *Store) release(ctx context.Context, resource, owner string) error {
-	_, err := s.client.DeleteItem(ctx, &ddb.DeleteItemInput{TableName: aws.String(s.tableName()), Key: s.key("lock#"+resource, "lock"), ConditionExpression: aws.String("#owner = :owner"), ExpressionAttributeNames: map[string]string{"#owner": "owner"}, ExpressionAttributeValues: map[string]types.AttributeValue{":owner": str(owner)}})
+	_, err := s.client.DeleteItem(ctx, &ddb.DeleteItemInput{TableName: aws.String(s.tableName()), Key: s.key("lock#"+resource, "lock"),
+		ConditionExpression: aws.String("#owner = :owner"), ExpressionAttributeNames: map[string]string{"#owner": ownerAttribute},
+		ExpressionAttributeValues: map[string]types.AttributeValue{":owner": str(owner)}})
 	if err != nil {
 		return fmt.Errorf("dynamodb: release owned lock: %w", err)
 	}
 	return nil
 }
+
+// Lock acquires the project deployment lock.
 func (s *Store) Lock(ctx context.Context, project string) error {
 	if err := routing.ValidateProject(project); err != nil {
 		return err
@@ -241,7 +276,7 @@ func (s *Store) Lock(ctx context.Context, project string) error {
 		s.mu.Unlock()
 		return domain.ErrLocked
 	}
-	s.held[project] = "acquiring"
+	s.held[project] = lockStateAcquiring
 	s.mu.Unlock()
 	owner, err := s.acquire(ctx, "project#"+project)
 	s.mu.Lock()
@@ -253,6 +288,8 @@ func (s *Store) Lock(ctx context.Context, project string) error {
 	s.held[project] = owner
 	return nil
 }
+
+// Unlock releases the project deployment lock.
 func (s *Store) Unlock(ctx context.Context, project string) error {
 	if err := routing.ValidateProject(project); err != nil {
 		return err
@@ -260,7 +297,7 @@ func (s *Store) Unlock(ctx context.Context, project string) error {
 	s.mu.Lock()
 	owner := s.held[project]
 	s.mu.Unlock()
-	if owner == "" || owner == "acquiring" {
+	if owner == "" || owner == lockStateAcquiring {
 		return errors.New("dynamodb: no locally owned project lock")
 	}
 	if err := s.release(ctx, "project#"+project, owner); err != nil {
@@ -282,12 +319,14 @@ type ListenerLocks struct {
 	ReleaseTimeout time.Duration
 }
 
+// Lock acquires the lock for the shared listener.
 func (l *ListenerLocks) Lock(ctx context.Context, listener string) (func() error, error) {
 	if l == nil || l.Store == nil || l.ReleaseTimeout <= 0 {
 		return nil, errors.New("dynamodb: listener locks not configured")
 	}
 	id, err := arn.Parse(listener)
-	if err != nil || id.Partition != "aws" || id.Service != "elasticloadbalancing" || id.AccountID != l.Store.cfg.AccountID || id.Region != l.Store.cfg.Region || !strings.HasPrefix(id.Resource, "listener/app/") {
+	if err != nil || id.Partition != "aws" || id.Service != "elasticloadbalancing" || id.AccountID != l.Store.cfg.AccountID ||
+		id.Region != l.Store.cfg.Region || !strings.HasPrefix(id.Resource, "listener/app/") {
 		return nil, errors.New("dynamodb: invalid listener lock identity")
 	}
 	owner, err := l.Store.acquire(ctx, "listener#"+listener)

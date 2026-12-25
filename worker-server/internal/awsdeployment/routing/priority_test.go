@@ -104,20 +104,20 @@ func (l *fakeHostLock) Lock(_ context.Context, listener string) (func() error, e
 	}, nil
 }
 
-func (l *fakeHostLock) acquisitions(listener, host string) int {
+func (l *fakeHostLock) acquisitions(listener, _ string) int {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return l.acq[listener]
 }
 
-func newTestAllocator(t *testing.T, api RuleAPI, min, max, attempts int) *PriorityAllocator {
+func newTestAllocator(t *testing.T, api RuleAPI, minPriority, maxPriority, attempts int) *PriorityAllocator {
 	t.Helper()
-	return newTestAllocatorWithLock(t, api, newFakeHostLock(), min, max, attempts)
+	return newTestAllocatorWithLock(t, api, newFakeHostLock(), minPriority, maxPriority, attempts)
 }
 
-func newTestAllocatorWithLock(t *testing.T, api RuleAPI, lock HostLock, min, max, attempts int) *PriorityAllocator {
+func newTestAllocatorWithLock(t *testing.T, api RuleAPI, lock HostLock, minPriority, maxPriority, attempts int) *PriorityAllocator {
 	t.Helper()
-	a, err := NewPriorityAllocator(api, "listener-1", lock, min, max, attempts)
+	a, err := NewPriorityAllocator(api, "listener-1", lock, minPriority, maxPriority, attempts)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -463,7 +463,6 @@ func TestEnsureRuleListenerLockPreventsDifferentHostsForSameProject(t *testing.T
 	var start sync.WaitGroup
 	start.Add(2)
 	for _, host := range []string{"one.example.com", "two.example.com"} {
-		host := host
 		a := newTestAllocatorWithLock(t, api, lock, 10, 20, 5)
 		go func() {
 			start.Done()

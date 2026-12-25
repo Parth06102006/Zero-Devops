@@ -21,6 +21,7 @@ type BuildRequestV3 struct {
 	AWSProjectKey string `json:"aws_project_key"`
 }
 
+// Validate checks build metadata required by the AWS deployment worker.
 func (b BuildRequestV3) Validate() error {
 	if b.Version != VersionV3 {
 		return fmt.Errorf("unsupported deploy.jobs version %d (want %d)", b.Version, VersionV3)

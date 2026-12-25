@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"strconv"
 	"strings"
 
 	"Zero_Devops/worker_server/internal/artifacts"
@@ -56,9 +57,18 @@ func parseCloudFrontBindings(raw string) (map[string]cf.Binding, error) {
 	}
 	bindings := make(map[string]cf.Binding, len(input))
 	for project, binding := range input {
-		bindings[project] = cf.Binding{DistributionID: binding.DistributionID, Hostname: binding.Hostname, OriginDomain: binding.OriginDomain, OriginPath: binding.OriginPath}
+		bindings[project] = cf.Binding{DistributionID: binding.DistributionID, Hostname: binding.Hostname, OriginDomain: binding.OriginDomain,
+			OriginPath: binding.OriginPath}
 	}
 	return bindings, nil
+}
+
+func readAWSInt32(key string) (int32, error) {
+	value, err := strconv.ParseInt(viper.GetString(key), 10, 32)
+	if err != nil {
+		return 0, fmt.Errorf("%s must be a 32-bit integer: %w", key, err)
+	}
+	return int32(value), nil
 }
 
 func main() {
@@ -71,75 +81,7 @@ func main() {
 	zap.ReplaceGlobals(baseLogger)
 	defer func() { _ = baseLogger.Sync() }()
 
-	awsRegion := viper.GetString("AWS_REGION")
-	if awsRegion == "" {
-		awsRegion = "us-east-1"
-	}
-	awsEndpoint := viper.GetString("AWS_ENDPOINT_URL")
-	if err := config.ValidateEmulatorEndpoint(awsEndpoint); err != nil {
-		baseLogger.Fatal("invalid AWS_ENDPOINT_URL", zap.Error(err))
-	}
-	cfg, err := aws_config.LoadDefaultConfig(context.Background(), aws_config.WithRegion(awsRegion))
-	if err != nil {
-		baseLogger.Fatal("failed to load AWS config", zap.Error(err))
-	}
-	client := s3.NewFromConfig(cfg, func(o *s3.Options) {
-		if awsEndpoint != "" {
-			o.BaseEndpoint = aws.String(awsEndpoint)
-			o.UsePathStyle = true
-		}
-	})
-	accountID := viper.GetString("AWS_ACCOUNT_ID")
-	artifactBucket := viper.GetString("AWS_ARTIFACT_BUCKET")
-	if accountID == "" || artifactBucket == "" {
-		baseLogger.Fatal("AWS_ACCOUNT_ID and AWS_ARTIFACT_BUCKET are required")
-	}
-	staticPublisher := artifacts.NewStaticPublisher(client, artifactBucket)
-	ecrConfig := ecr.Config{
-		AccountID: accountID, Region: awsRegion, RepositoryPrefix: viper.GetString("AWS_ECR_REPOSITORY_PREFIX"),
-		RegistryHost: viper.GetString("AWS_ECR_REGISTRY_HOST"), EndpointURL: awsEndpoint,
-	}
-	publisherRegistry, err := ecr.New(context.Background(), ecrConfig, cfg)
-	if err != nil {
-		baseLogger.Fatal("failed to initialize trusted ECR publishing registry", zap.Error(err))
-	}
-	imagePublisher := artifacts.NewImagePublisher(publisherRegistry, nil)
-	deploymentSDK := cfg
-	if awsEndpoint == "" {
-		deploymentSDK, err = awsdeployment.AssumeDeploymentRole(context.Background(), cfg, accountID, viper.GetString("AWS_DEPLOY_ROLE_ARN"))
-		if err != nil {
-			baseLogger.Fatal("failed to assume deployment role", zap.Error(err))
-		}
-	}
-	deploymentRegistry, err := ecr.New(context.Background(), ecrConfig, deploymentSDK)
-	if err != nil {
-		baseLogger.Fatal("failed to initialize deployment ECR registry", zap.Error(err))
-	}
-	cloudFrontBindings, err := parseCloudFrontBindings(viper.GetString("AWS_CLOUDFRONT_BINDINGS"))
-	if err != nil {
-		baseLogger.Fatal("invalid AWS_CLOUDFRONT_BINDINGS", zap.Error(err))
-	}
-	deploymentCoordinator, err := awsdeployment.NewAWSCoordinator(context.Background(), awsdeployment.AWSConfig{
-		AccountID: accountID, Region: awsRegion, EndpointURL: awsEndpoint, Namespace: viper.GetString("AWS_DEPLOY_NAMESPACE"),
-		DynamoDBTable: viper.GetString("AWS_DYNAMODB_TABLE"), ArtifactBucket: artifactBucket,
-		ArtifactPrefix: "artifacts", SiteBucket: viper.GetString("AWS_SITE_BUCKET"), SitePrefix: viper.GetString("AWS_SITE_PREFIX"),
-		ECRRepositoryPrefix: ecrConfig.RepositoryPrefix, CloudFrontBindings: cloudFrontBindings,
-		ListenerARN: viper.GetString("AWS_ALB_LISTENER_ARN"), VPCID: viper.GetString("AWS_VPC_ID"), ALBPrefix: viper.GetString("AWS_ALB_PREFIX"),
-		BaseDomain: viper.GetString("AWS_BASE_DOMAIN"), ALBPort: int32(viper.GetInt("AWS_ALB_PORT")),
-		ALBMinPriority: viper.GetInt("AWS_ALB_MIN_PRIORITY"), ALBMaxPriority: viper.GetInt("AWS_ALB_MAX_PRIORITY"), ALBPriorityAttempts: viper.GetInt("AWS_ALB_PRIORITY_ATTEMPTS"),
-		ECSClusterARN: viper.GetString("AWS_ECS_CLUSTER_ARN"), ECSExecutionRoleARN: viper.GetString("AWS_ECS_EXECUTION_ROLE_ARN"),
-		ECSTaskRoleARN: viper.GetString("AWS_ECS_TASK_ROLE_ARN"), ECSLogGroup: viper.GetString("AWS_ECS_LOG_GROUP"), ECSContainer: viper.GetString("AWS_ECS_CONTAINER_NAME"),
-		ECSPort: int32(viper.GetInt("AWS_ECS_CONTAINER_PORT")), ECSDesiredCount: int32(viper.GetInt("AWS_ECS_DESIRED_COUNT")),
-		ECSSubnets: viper.GetStringSlice("AWS_ECS_SUBNETS"), ECSSecurityGroups: viper.GetStringSlice("AWS_ECS_SECURITY_GROUPS"),
-		ECSAssignPublicIP: viper.GetBool("AWS_ECS_ASSIGN_PUBLIC_IP"), ECSEndpointScheme: viper.GetString("AWS_ECS_ENDPOINT_SCHEME"),
-		ECSPollInterval: viper.GetDuration("AWS_ECS_POLL_INTERVAL"), ECSStabilityTimeout: viper.GetDuration("AWS_ECS_STABILITY_TIMEOUT"),
-		CloudFrontPollInterval: viper.GetDuration("AWS_CLOUDFRONT_POLL_INTERVAL"), CloudFrontTimeout: viper.GetDuration("AWS_CLOUDFRONT_TIMEOUT"),
-		StaticRollbackTimeout: viper.GetDuration("AWS_STATIC_ROLLBACK_TIMEOUT"), ListenerLockTimeout: viper.GetDuration("AWS_LISTENER_LOCK_TIMEOUT"),
-		ArtifactLimits: artifact.Limits{ArchiveBytes: viper.GetInt64("AWS_ARTIFACT_MAX_BYTES"), ExpandedBytes: viper.GetInt64("AWS_ARTIFACT_MAX_EXPANDED_BYTES"), Entries: viper.GetInt("AWS_ARTIFACT_MAX_ENTRIES")},
-	}, deploymentSDK, deploymentRegistry)
-	if err != nil {
-		baseLogger.Fatal("failed to configure AWS deployment service", zap.Error(err))
-	}
+	staticPublisher, imagePublisher, deploymentCoordinator := configureAWS(baseLogger)
 
 	dbHost := viper.GetString("DATABASE_HOST")
 	dbPort := viper.GetString("DATABASE_PORT")
@@ -206,4 +148,93 @@ func main() {
 	if err := workerUsecase.StartWorker(baseLogger); err != nil {
 		baseLogger.Fatal("worker stopped", zap.Error(err))
 	}
+}
+
+func configureAWS(baseLogger *zap.Logger) (*artifacts.StaticPublisher, *artifacts.ImagePublisher, *awsdeployment.Coordinator) {
+	awsRegion := viper.GetString("AWS_REGION")
+	if awsRegion == "" {
+		awsRegion = "us-east-1"
+	}
+	awsEndpoint := viper.GetString("AWS_ENDPOINT_URL")
+	if err := config.ValidateEmulatorEndpoint(awsEndpoint); err != nil {
+		baseLogger.Fatal("invalid AWS_ENDPOINT_URL", zap.Error(err))
+	}
+	cfg, err := aws_config.LoadDefaultConfig(context.Background(), aws_config.WithRegion(awsRegion))
+	if err != nil {
+		baseLogger.Fatal("failed to load AWS config", zap.Error(err))
+	}
+	client := s3.NewFromConfig(cfg, func(o *s3.Options) {
+		if awsEndpoint != "" {
+			o.BaseEndpoint = aws.String(awsEndpoint)
+			o.UsePathStyle = true
+		}
+	})
+	accountID := viper.GetString("AWS_ACCOUNT_ID")
+	artifactBucket := viper.GetString("AWS_ARTIFACT_BUCKET")
+	if accountID == "" || artifactBucket == "" {
+		baseLogger.Fatal("AWS_ACCOUNT_ID and AWS_ARTIFACT_BUCKET are required")
+	}
+	staticPublisher := artifacts.NewStaticPublisher(client, artifactBucket)
+	ecrConfig := ecr.Config{
+		AccountID: accountID, Region: awsRegion, RepositoryPrefix: viper.GetString("AWS_ECR_REPOSITORY_PREFIX"),
+		RegistryHost: viper.GetString("AWS_ECR_REGISTRY_HOST"), EndpointURL: awsEndpoint,
+	}
+	publisherRegistry, err := ecr.New(context.Background(), ecrConfig, cfg)
+	if err != nil {
+		baseLogger.Fatal("failed to initialize trusted ECR publishing registry", zap.Error(err))
+	}
+	imagePublisher := artifacts.NewImagePublisher(publisherRegistry, nil)
+	deploymentSDK := cfg
+	if awsEndpoint == "" {
+		deploymentSDK, err = awsdeployment.AssumeDeploymentRole(context.Background(), cfg, accountID, viper.GetString("AWS_DEPLOY_ROLE_ARN"))
+		if err != nil {
+			baseLogger.Fatal("failed to assume deployment role", zap.Error(err))
+		}
+	}
+	deploymentRegistry, err := ecr.New(context.Background(), ecrConfig, deploymentSDK)
+	if err != nil {
+		baseLogger.Fatal("failed to initialize deployment ECR registry", zap.Error(err))
+	}
+	cloudFrontBindings, err := parseCloudFrontBindings(viper.GetString("AWS_CLOUDFRONT_BINDINGS"))
+	if err != nil {
+		baseLogger.Fatal("invalid AWS_CLOUDFRONT_BINDINGS", zap.Error(err))
+	}
+	albPort, err := readAWSInt32("AWS_ALB_PORT")
+	if err != nil {
+		baseLogger.Fatal("invalid AWS deployment configuration", zap.Error(err))
+	}
+	ecsPort, err := readAWSInt32("AWS_ECS_CONTAINER_PORT")
+	if err != nil {
+		baseLogger.Fatal("invalid AWS deployment configuration", zap.Error(err))
+	}
+	ecsDesiredCount, err := readAWSInt32("AWS_ECS_DESIRED_COUNT")
+	if err != nil {
+		baseLogger.Fatal("invalid AWS deployment configuration", zap.Error(err))
+	}
+	deploymentCoordinator, err := awsdeployment.NewAWSCoordinator(context.Background(), awsdeployment.AWSConfig{
+		AccountID: accountID, Region: awsRegion, EndpointURL: awsEndpoint, Namespace: viper.GetString("AWS_DEPLOY_NAMESPACE"),
+		DynamoDBTable: viper.GetString("AWS_DYNAMODB_TABLE"), ArtifactBucket: artifactBucket,
+		ArtifactPrefix: "artifacts", SiteBucket: viper.GetString("AWS_SITE_BUCKET"), SitePrefix: viper.GetString("AWS_SITE_PREFIX"),
+		ECRRepositoryPrefix: ecrConfig.RepositoryPrefix, CloudFrontBindings: cloudFrontBindings,
+		ListenerARN: viper.GetString("AWS_ALB_LISTENER_ARN"), VPCID: viper.GetString("AWS_VPC_ID"), ALBPrefix: viper.GetString("AWS_ALB_PREFIX"),
+		BaseDomain: viper.GetString("AWS_BASE_DOMAIN"), ALBPort: albPort,
+		ALBMinPriority: viper.GetInt("AWS_ALB_MIN_PRIORITY"), ALBMaxPriority: viper.GetInt("AWS_ALB_MAX_PRIORITY"),
+		ALBPriorityAttempts: viper.GetInt("AWS_ALB_PRIORITY_ATTEMPTS"),
+		ECSClusterARN:       viper.GetString("AWS_ECS_CLUSTER_ARN"), ECSExecutionRoleARN: viper.GetString("AWS_ECS_EXECUTION_ROLE_ARN"),
+		ECSTaskRoleARN: viper.GetString("AWS_ECS_TASK_ROLE_ARN"), ECSLogGroup: viper.GetString("AWS_ECS_LOG_GROUP"),
+		ECSContainer: viper.GetString("AWS_ECS_CONTAINER_NAME"),
+		ECSPort:      ecsPort, ECSDesiredCount: ecsDesiredCount,
+		ECSSubnets: viper.GetStringSlice("AWS_ECS_SUBNETS"), ECSSecurityGroups: viper.GetStringSlice("AWS_ECS_SECURITY_GROUPS"),
+		ECSAssignPublicIP: viper.GetBool("AWS_ECS_ASSIGN_PUBLIC_IP"), ECSEndpointScheme: viper.GetString("AWS_ECS_ENDPOINT_SCHEME"),
+		ECSPollInterval: viper.GetDuration("AWS_ECS_POLL_INTERVAL"), ECSStabilityTimeout: viper.GetDuration("AWS_ECS_STABILITY_TIMEOUT"),
+		CloudFrontPollInterval: viper.GetDuration("AWS_CLOUDFRONT_POLL_INTERVAL"), CloudFrontTimeout: viper.GetDuration("AWS_CLOUDFRONT_TIMEOUT"),
+		StaticRollbackTimeout: viper.GetDuration("AWS_STATIC_ROLLBACK_TIMEOUT"), ListenerLockTimeout: viper.GetDuration("AWS_LISTENER_LOCK_TIMEOUT"),
+		ArtifactLimits: artifact.Limits{ArchiveBytes: viper.GetInt64("AWS_ARTIFACT_MAX_BYTES"),
+			ExpandedBytes: viper.GetInt64("AWS_ARTIFACT_MAX_EXPANDED_BYTES"), Entries: viper.GetInt("AWS_ARTIFACT_MAX_ENTRIES")},
+	}, deploymentSDK, deploymentRegistry)
+	if err != nil {
+		baseLogger.Fatal("failed to configure AWS deployment service", zap.Error(err))
+	}
+
+	return staticPublisher, imagePublisher, deploymentCoordinator
 }

@@ -4,14 +4,19 @@ package domain
 type Environment string
 
 const (
-	Sandbox    Environment = "sandbox"
+	// Sandbox identifies the sandbox deployment environment.
+	Sandbox Environment = "sandbox"
+	// Production identifies the live deployment environment.
 	Production Environment = "production"
 )
 
+// DeployType distinguishes static archives from container images.
 type DeployType string
 
 const (
-	Static  DeployType = "static"
+	// Static identifies a release built from a static archive.
+	Static DeployType = "static"
+	// Dynamic identifies a container image release.
 	Dynamic DeployType = "dynamic"
 )
 

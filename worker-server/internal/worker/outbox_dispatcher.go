@@ -12,6 +12,8 @@ import (
 	"go.uber.org/zap"
 )
 
+const maxOutboxBackoffShift = 6
+
 const (
 	outboxBatchSize = 20
 	outboxLease     = 30 * time.Second
@@ -52,7 +54,7 @@ func dispatchOutboxOnce(ctx context.Context, repo domain.DeploymentRepository, q
 }
 
 func outboxRetryDelay(attempts int) time.Duration {
-	shift := min(max(attempts-1, 0), 6)
+	shift := min(max(attempts-1, 0), maxOutboxBackoffShift)
 	return time.Duration(1<<shift) * time.Second
 }
 

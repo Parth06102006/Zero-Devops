@@ -21,6 +21,7 @@ type DeploymentRepository interface {
 	ReleaseDeploymentOutbox(ctx context.Context, deploymentID, leaseToken, message string, retryAfter time.Duration) error
 }
 
+// DeploymentOutboxEntry records a queued deployment and its publication lease.
 type DeploymentOutboxEntry struct {
 	DeploymentID string
 	Payload      []byte

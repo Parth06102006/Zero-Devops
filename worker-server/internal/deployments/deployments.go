@@ -751,6 +751,13 @@ func ProcessDeployment(
 		isStatic = false
 	}
 
+	return publishBuildArtifact(ctx, repo, job, imageTag, isStatic, staticPublisher, imagePublisher)
+}
+
+func publishBuildArtifact(ctx context.Context, repo domain.DeploymentRepository, job domain.DeployJob, imageTag string, isStatic bool,
+	staticPublisher domain.StaticArtifactPublisher, imagePublisher domain.ImageArtifactPublisher,
+) (*domain.BuildArtifact, error) {
+	var err error
 	artifact := &domain.BuildArtifact{
 		Type: domain.BuildArtifactDynamic, BuildNumber: job.BuildNumber,
 		ProjectKey: job.AWSProjectKey, Generation: job.Generation,

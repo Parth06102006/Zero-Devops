@@ -34,7 +34,7 @@ func EncodeOutbox(req BuildRequestV1, dockerfile bool) (version int, payload []b
 }
 
 // EncodeOutboxV3 snapshots the build and deployment metadata atomically with acceptance.
-func EncodeOutboxV3(req BuildRequestV1, dockerfile bool, buildNumber int64) (int, []byte, error) {
+func EncodeOutboxV3(req BuildRequestV1, dockerfile bool, buildNumber int64) (version int, payload []byte, err error) {
 	req.Version = VersionV1
 	selectedDockerfile := dockerfile
 	v3 := BuildRequestV3{
@@ -79,7 +79,7 @@ func publishingV3(body []byte) (amqp.Publishing, error) {
 		return amqp.Publishing{}, err
 	}
 	return amqp.Publishing{
-		ContentType: ContentTypeJSON, ContentEncoding: "utf-8", DeliveryMode: amqp.Persistent,
+		ContentType: ContentTypeJSON, ContentEncoding: contentEncodingUTF8, DeliveryMode: amqp.Persistent,
 		MessageId: req.EventID, CorrelationId: req.CorrelationID,
 		Headers: amqp.Table{HeaderVersion: int32(VersionV3)}, Body: encoded,
 	}, nil

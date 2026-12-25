@@ -67,7 +67,7 @@ func TestDecodeV1RejectsUnknownFieldsAndWrongVersion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	unknown := append(body[:len(body)-1], []byte(`,"unexpected":true}`)...)
+	unknown := []byte(string(body[:len(body)-1]) + `,"unexpected":true}`)
 	if _, err := DecodeV1(unknown); err == nil {
 		t.Fatal("DecodeV1 accepted an unknown property")
 	}

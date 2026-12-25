@@ -32,6 +32,8 @@ const HeaderVersion = "x-contract-version"
 // ContentTypeJSON is the AMQP Content-Type for deploy.jobs message bodies.
 const ContentTypeJSON = "application/json"
 
+const contentEncodingUTF8 = "utf-8"
+
 // Trigger values for a build request.
 const (
 	TriggerManual      = "manual"
@@ -215,7 +217,7 @@ func Publishing(req BuildRequestV1) (amqp.Publishing, error) {
 	}
 	return amqp.Publishing{
 		ContentType:     ContentTypeJSON,
-		ContentEncoding: "utf-8",
+		ContentEncoding: contentEncodingUTF8,
 		DeliveryMode:    amqp.Persistent,
 		MessageId:       req.EventID,
 		CorrelationId:   req.CorrelationID,

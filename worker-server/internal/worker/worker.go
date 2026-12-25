@@ -117,6 +117,11 @@ func (w *workerUsecase) StartWorker(baseLogger *zap.Logger) error {
 	go w.runOutboxDispatcher(baseLogger)
 	go w.runDeploymentConsumer(deploymentDeliveries, baseLogger)
 
+	w.consumeBuildJobs(msgs, baseLogger)
+	return nil
+}
+
+func (w *workerUsecase) consumeBuildJobs(msgs <-chan amqp.Delivery, baseLogger *zap.Logger) {
 	for msg := range msgs {
 		request, requestV2, requestV3, err := decodeBuildDelivery(msg)
 		if err != nil {
@@ -148,39 +153,7 @@ func (w *workerUsecase) StartWorker(baseLogger *zap.Logger) error {
 
 		logger.Info("received deploy job message", zap.Uint64("delivery_tag", msg.DeliveryTag))
 
-		credential, credentialErr := w.credentialProvider.GetCloneCredential(ctx, job.DeploymentID)
-		var artifact *domain.BuildArtifact
-		if credentialErr != nil {
-			err = fmt.Errorf("get clone credential: %w", credentialErr)
-		} else {
-			artifact, err = deployments.ProcessDeployment(ctx, w.repo, job, credential, w.staticPublisher, w.imagePublisher, w.queueClient, job.RetryCount, logger)
-		}
-		if err == nil {
-			if artifact == nil {
-				err = errors.New("build completed without an artifact reference")
-			} else {
-				request := deploymentqueue.RequestV1{
-					Version: deploymentqueue.VersionV1, DeploymentID: job.DeploymentID,
-					ProjectKey: artifact.ProjectKey, BuildNumber: artifact.BuildNumber, Generation: artifact.Generation,
-				}
-				switch artifact.Type {
-				case domain.BuildArtifactStatic:
-					request.Type, request.ArtifactKey = deploymentqueue.TypeStatic, artifact.ArtifactKey
-				case domain.BuildArtifactDynamic:
-					request.Type, request.ImageDigest = deploymentqueue.TypeDynamic, artifact.ImageDigest
-				default:
-					err = fmt.Errorf("unknown build artifact type %q", artifact.Type)
-				}
-				if err == nil {
-					publication, encodeErr := deploymentqueue.Publishing(request)
-					if encodeErr != nil {
-						err = encodeErr
-					} else {
-						err = w.repo.CompleteBuildAndQueueDeployment(ctx, job.DeploymentID, *artifact, publication.Body)
-					}
-				}
-			}
-		}
+		err = w.buildAndQueueDeployment(ctx, job, logger)
 
 		maxRetriesCount := viper.GetInt("MAX_RETRIES_COUNT")
 
@@ -240,5 +213,39 @@ func (w *workerUsecase) StartWorker(baseLogger *zap.Logger) error {
 	}
 
 	baseLogger.Info("Worker consumer delivery channel closed")
-	return nil
+}
+
+func (w *workerUsecase) buildAndQueueDeployment(ctx context.Context, job domain.DeployJob, logger *zap.Logger) error {
+	credential, err := w.credentialProvider.GetCloneCredential(ctx, job.DeploymentID)
+	if err != nil {
+		return fmt.Errorf("get clone credential: %w", err)
+	}
+	artifact, err := deployments.ProcessDeployment(ctx, w.repo, job, credential, w.staticPublisher, w.imagePublisher, w.queueClient, job.RetryCount, logger)
+	if err != nil {
+		return err
+	}
+	return w.completeBuild(ctx, job.DeploymentID, artifact)
+}
+
+func (w *workerUsecase) completeBuild(ctx context.Context, deploymentID string, artifact *domain.BuildArtifact) error {
+	if artifact == nil {
+		return errors.New("build completed without an artifact reference")
+	}
+	request := deploymentqueue.RequestV1{
+		Version: deploymentqueue.VersionV1, DeploymentID: deploymentID,
+		ProjectKey: artifact.ProjectKey, BuildNumber: artifact.BuildNumber, Generation: artifact.Generation,
+	}
+	switch artifact.Type {
+	case domain.BuildArtifactStatic:
+		request.Type, request.ArtifactKey = deploymentqueue.TypeStatic, artifact.ArtifactKey
+	case domain.BuildArtifactDynamic:
+		request.Type, request.ImageDigest = deploymentqueue.TypeDynamic, artifact.ImageDigest
+	default:
+		return fmt.Errorf("unknown build artifact type %q", artifact.Type)
+	}
+	publication, err := deploymentqueue.Publishing(request)
+	if err != nil {
+		return err
+	}
+	return w.repo.CompleteBuildAndQueueDeployment(ctx, deploymentID, *artifact, publication.Body)
 }

@@ -15,6 +15,14 @@ import (
 	"go.uber.org/zap"
 )
 
+const brokerConfirmTimeout = 10 * time.Second
+
+const deadLetterExchangeArgument = "x-dead-letter-exchange"
+
+const deadLetterRoutingKeyArgument = "x-dead-letter-routing-key"
+
+const deploymentDeadLetterExchange = "deploy.dlx"
+
 type queueUsecase struct {
 	queueClient        *domain.RabbitMQ
 	logger             *zap.Logger
@@ -105,7 +113,7 @@ func (r *queueUsecase) ensureQueueWithDLQ(name, dlqName, _ string, args amqp.Tab
 		return err
 	}
 
-	if err := r.queueClient.Channel.QueueBind(dlqName, dlqName, "deploy.dlx", false, nil); err != nil {
+	if err := r.queueClient.Channel.QueueBind(dlqName, dlqName, deploymentDeadLetterExchange, false, nil); err != nil {
 		return err
 	}
 
@@ -113,14 +121,14 @@ func (r *queueUsecase) ensureQueueWithDLQ(name, dlqName, _ string, args amqp.Tab
 }
 
 func (r *queueUsecase) SetUpQueues() error {
-	if err := r.ensureExchange("deploy.dlx", "direct"); err != nil {
+	if err := r.ensureExchange(deploymentDeadLetterExchange, "direct"); err != nil {
 		r.failOnError(err, "Failed to create the Exchange")
 		return err
 	}
 
 	argsJobs := amqp.Table{
-		"x-dead-letter-exchange":    "deploy.dlx",
-		"x-dead-letter-routing-key": "deploy.jobs.dlq",
+		deadLetterExchangeArgument:   deploymentDeadLetterExchange,
+		deadLetterRoutingKeyArgument: "deploy.jobs.dlq",
 	}
 	if err := r.ensureQueueWithDLQ("deploy.jobs", "deploy.jobs.dlq", "deploy.jobs.dlq", argsJobs); err != nil {
 		r.failOnError(err, "Failed to set up job queue")
@@ -128,8 +136,8 @@ func (r *queueUsecase) SetUpQueues() error {
 	}
 
 	argsStatus := amqp.Table{
-		"x-dead-letter-exchange":    "deploy.dlx",
-		"x-dead-letter-routing-key": "deploy.status.dlq",
+		deadLetterExchangeArgument:   deploymentDeadLetterExchange,
+		deadLetterRoutingKeyArgument: "deploy.status.dlq",
 	}
 	if err := r.ensureQueueWithDLQ("deploy.status", "deploy.status.dlq", "deploy.status.dlq", argsStatus); err != nil {
 		r.failOnError(err, "Failed to set up status queue")
@@ -137,8 +145,8 @@ func (r *queueUsecase) SetUpQueues() error {
 	}
 
 	argsDeploymentRequests := amqp.Table{
-		"x-dead-letter-exchange":    "deploy.dlx",
-		"x-dead-letter-routing-key": deploymentRequestDLQ,
+		deadLetterExchangeArgument:   deploymentDeadLetterExchange,
+		deadLetterRoutingKeyArgument: deploymentRequestDLQ,
 	}
 	if err := r.ensureQueueWithDLQ(deploymentRequestQueue, deploymentRequestDLQ, deploymentRequestDLQ, argsDeploymentRequests); err != nil {
 		r.failOnError(err, "Failed to set up deployment request queue")
@@ -260,7 +268,7 @@ func (r *queueUsecase) PublishStatusUpdate(status domain.DeployStatusMessage) er
 	if r.deploymentPub == nil {
 		return errors.New("status publisher is not initialized; call SetUpQueues first")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), brokerConfirmTimeout)
 	defer cancel()
 	return r.deploymentPub.PublishMessage(ctx, "deploy.status", amqp.Publishing{
 		ContentType: "application/json", DeliveryMode: amqp.Persistent, Body: body,

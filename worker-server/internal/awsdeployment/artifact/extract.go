@@ -16,6 +16,10 @@ import (
 	"Zero_Devops/worker_server/internal/awsdeployment/versiondoc"
 )
 
+const privateFileMode = 0o600
+
+const privateDirectoryMode = 0o700
+
 // Limits bounds the input archive (including compressed bytes), expanded file
 // data, and number of entries. No links, devices or special files are extracted.
 type Limits struct {
@@ -24,8 +28,15 @@ type Limits struct {
 	Entries       int
 }
 
+const (
+	maxBuildEntries         = 10000
+	maxVersionDocumentBytes = 4096
+	versionFilename         = "version.json"
+	indexFilename           = "index.html"
+)
+
 func (l Limits) valid() bool {
-	return l.ArchiveBytes > 0 && l.ArchiveBytes <= 1<<30 && l.ExpandedBytes > 0 && l.ExpandedBytes <= 1<<30 && l.Entries > 0 && l.Entries <= 10000
+	return l.ArchiveBytes > 0 && l.ArchiveBytes <= 1<<30 && l.ExpandedBytes > 0 && l.ExpandedBytes <= 1<<30 && l.Entries > 0 && l.Entries <= maxBuildEntries
 }
 
 type contextReader struct {
@@ -84,98 +95,26 @@ func Extract(ctx context.Context, input io.Reader, tempRoot string, limits Limit
 	if _, err = io.ReadFull(bounded, magic[:]); err != nil {
 		return "", nil, fmt.Errorf("artifact: read archive header: %w", err)
 	}
-	var reader io.Reader = io.MultiReader(strings.NewReader(string(magic[:])), bounded)
+	var reader = io.MultiReader(strings.NewReader(string(magic[:])), bounded)
 	if magic[0] == 0x1f && magic[1] == 0x8b {
 		gz, gzipErr := gzip.NewReader(reader)
 		if gzipErr != nil {
 			return "", nil, fmt.Errorf("artifact: open gzip: %w", gzipErr)
 		}
-		defer gz.Close()
+		defer func() { _ = gz.Close() }()
 		reader = gz
 	}
 	// Bound all decoded tar bytes, including padding and extension headers;
 	// limiting file sizes alone would not stop a compressed metadata bomb.
 	reader = &boundedReader{r: reader, left: limits.ExpandedBytes + int64(limits.Entries)*4096 + (1 << 20)}
-	archive := tar.NewReader(reader)
-	seen := map[string]bool{}
-	filesystemEntries := map[string]bool{}
-	var expanded int64
-	entries := 0
-	for {
-		header, nextErr := archive.Next()
-		if nextErr == io.EOF {
-			break
-		}
-		if nextErr != nil {
-			return "", nil, fmt.Errorf("artifact: read tar header: %w", nextErr)
-		}
-		entries++
-		if entries > limits.Entries {
-			return "", nil, errors.New("artifact: too many archive entries")
-		}
-		if err = ctx.Err(); err != nil {
-			return "", nil, err
-		}
-		if header.Typeflag != tar.TypeReg && header.Typeflag != tar.TypeDir {
-			return "", nil, errors.New("artifact: links and special archive entries are forbidden")
-		}
-		name := header.Name
-		if strings.HasPrefix(name, "./") {
-			name = strings.TrimPrefix(name, "./")
-		}
-		if header.Typeflag == tar.TypeDir {
-			name = strings.TrimSuffix(name, "/")
-		}
-		// The archive root itself is a common tar entry, not a file.
-		if (name == "" || name == ".") && header.Typeflag == tar.TypeDir {
-			continue
-		}
-		if name == "" || strings.Contains(name, "\\") || strings.HasPrefix(name, "/") || path.Clean(name) != name || name == ".." || strings.HasPrefix(name, "../") || !fs.ValidPath(name) || len(name) > 1024 {
-			return "", nil, fmt.Errorf("artifact: unsafe archive path %q", header.Name)
-		}
-		for _, part := range strings.Split(name, "/") {
-			if !keyComponent.MatchString(part) || part == "." || part == ".." {
-				return "", nil, fmt.Errorf("artifact: unsafe archive path component %q", part)
-			}
-		}
-		if seen[name] {
-			return "", nil, fmt.Errorf("artifact: duplicate archive path %q", name)
-		}
-		seen[name] = true
-		// Count every unique filesystem entry, including implicit ancestors,
-		// before MkdirAll. Header-only limits otherwise allow inode amplification.
-		for current := name; current != "."; current = path.Dir(current) {
-			filesystemEntries[current] = true
-			if len(filesystemEntries) > limits.Entries {
-				return "", nil, errors.New("artifact: too many filesystem entries")
-			}
-		}
-		dest := filepath.Join(dir, filepath.FromSlash(name))
-		if header.Typeflag == tar.TypeDir {
-			if header.Size != 0 {
-				return "", nil, errors.New("artifact: directory has file data")
-			}
-			if err = os.MkdirAll(dest, 0700); err != nil {
-				return "", nil, err
-			}
-			continue
-		}
-		if header.Size < 0 || header.Size > limits.ExpandedBytes-expanded {
-			return "", nil, errors.New("artifact: expanded archive exceeds byte limit")
-		}
-		expanded += header.Size
-		if err = os.MkdirAll(filepath.Dir(dest), 0700); err != nil {
-			return "", nil, err
-		}
-		file, openErr := os.OpenFile(dest, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
-		if openErr != nil {
-			return "", nil, openErr
-		}
-		_, err = io.CopyN(file, contextReader{ctx: ctx, r: archive}, header.Size)
-		closeErr := file.Close()
-		if err = errors.Join(err, closeErr); err != nil {
-			return "", nil, err
-		}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return "", nil, err
+	}
+	defer func() { _ = root.Close() }()
+	empty, err := extractTar(ctx, root, tar.NewReader(reader), limits)
+	if err != nil {
+		return "", nil, err
 	}
 	// Consume the remainder to verify compressed checksums and byte limits.
 	// Padding/trailing bytes are bounded by the input limit (and expanded
@@ -188,10 +127,105 @@ func Extract(ctx context.Context, input io.Reader, tempRoot string, limits Limit
 	if n > limits.ArchiveBytes {
 		return "", nil, errors.New("artifact: excessive archive trailing data")
 	}
-	if len(seen) == 0 {
+	if empty {
 		return "", nil, errors.New("artifact: empty build archive")
 	}
 	return dir, remove, nil
+}
+
+func extractTar(ctx context.Context, root *os.Root, archive *tar.Reader, limits Limits) (empty bool, err error) {
+	seen := map[string]bool{}
+	filesystemEntries := map[string]bool{}
+	var expanded int64
+	entries := 0
+	for {
+		header, nextErr := archive.Next()
+		if nextErr == io.EOF {
+			break
+		}
+		if nextErr != nil {
+			return false, fmt.Errorf("artifact: read tar header: %w", nextErr)
+		}
+		entries++
+		if entries > limits.Entries {
+			return false, errors.New("artifact: too many archive entries")
+		}
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
+		name, err := validatedEntryName(header)
+		if err != nil {
+			return false, err
+		}
+		if name == "." {
+			continue
+		}
+		if seen[name] {
+			return false, fmt.Errorf("artifact: duplicate archive path %q", name)
+		}
+		seen[name] = true
+		// Count every unique filesystem entry, including implicit ancestors,
+		// before MkdirAll. Header-only limits otherwise allow inode amplification.
+		for current := name; current != "."; current = path.Dir(current) {
+			filesystemEntries[current] = true
+			if len(filesystemEntries) > limits.Entries {
+				return false, errors.New("artifact: too many filesystem entries")
+			}
+		}
+		if header.Typeflag == tar.TypeDir {
+			if header.Size != 0 {
+				return false, errors.New("artifact: directory has file data")
+			}
+			if err := root.MkdirAll(name, privateDirectoryMode); err != nil {
+				return false, err
+			}
+			continue
+		}
+		if header.Size < 0 || header.Size > limits.ExpandedBytes-expanded {
+			return false, errors.New("artifact: expanded archive exceeds byte limit")
+		}
+		expanded += header.Size
+		if err := writeArchiveFile(ctx, root, name, archive, header.Size); err != nil {
+			return false, err
+		}
+	}
+	return len(seen) == 0, nil
+}
+
+func writeArchiveFile(ctx context.Context, root *os.Root, name string, archive io.Reader, size int64) error {
+	if err := root.MkdirAll(path.Dir(name), privateDirectoryMode); err != nil {
+		return err
+	}
+	file, err := root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, privateFileMode)
+	if err != nil {
+		return err
+	}
+	_, copyErr := io.CopyN(file, contextReader{ctx: ctx, r: archive}, size)
+	return errors.Join(copyErr, file.Close())
+}
+
+func validatedEntryName(header *tar.Header) (string, error) {
+	if header.Typeflag != tar.TypeReg && header.Typeflag != tar.TypeDir {
+		return "", errors.New("artifact: links and special archive entries are forbidden")
+	}
+	name := strings.TrimPrefix(header.Name, "./")
+	if header.Typeflag == tar.TypeDir {
+		name = strings.TrimSuffix(name, "/")
+	}
+	// The archive root itself is a common tar entry, not a file.
+	if (name == "" || name == ".") && header.Typeflag == tar.TypeDir {
+		return ".", nil
+	}
+	if name == "" || strings.Contains(name, "\\") || strings.HasPrefix(name, "/") || path.Clean(name) != name || name == ".." ||
+		strings.HasPrefix(name, "../") || !fs.ValidPath(name) || len(name) > 1024 {
+		return "", fmt.Errorf("artifact: unsafe archive path %q", header.Name)
+	}
+	for _, part := range strings.Split(name, "/") {
+		if !keyComponent.MatchString(part) || part == "." || part == ".." {
+			return "", fmt.Errorf("artifact: unsafe archive path component %q", part)
+		}
+	}
+	return name, nil
 }
 
 // ValidateBuild requires index.html and a generated {"version":N} document at
@@ -206,7 +240,7 @@ func ValidateBuild(ctx context.Context, dir string, version int) error {
 		return errors.New("artifact: private build directory required")
 	}
 	entries := 0
-	err = filepath.WalkDir(dir, func(name string, entry fs.DirEntry, walkErr error) error {
+	err = filepath.WalkDir(dir, func(_ string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}
@@ -214,7 +248,7 @@ func ValidateBuild(ctx context.Context, dir string, version int) error {
 			return err
 		}
 		entries++
-		if entries > 10000 {
+		if entries > maxBuildEntries {
 			return errors.New("artifact: too many build entries")
 		}
 		if entry.IsDir() {
@@ -228,22 +262,27 @@ func ValidateBuild(ctx context.Context, dir string, version int) error {
 	if err != nil {
 		return err
 	}
-	for _, name := range []string{"index.html", "version.json"} {
+	for _, name := range []string{indexFilename, versionFilename} {
 		info, err := os.Lstat(filepath.Join(dir, name))
 		if err != nil || !info.Mode().IsRegular() {
 			return fmt.Errorf("artifact: build needs regular %s", name)
 		}
 	}
-	file, err := os.Open(filepath.Join(dir, "version.json"))
+	buildRoot, err := os.OpenRoot(dir)
 	if err != nil {
 		return err
 	}
-	defer file.Close()
-	body, err := io.ReadAll(io.LimitReader(file, 4097))
+	defer func() { _ = buildRoot.Close() }()
+	file, err := buildRoot.Open(versionFilename)
 	if err != nil {
 		return err
 	}
-	if len(body) > 4096 {
+	defer func() { _ = file.Close() }()
+	body, err := io.ReadAll(io.LimitReader(file, maxVersionDocumentBytes+1))
+	if err != nil {
+		return err
+	}
+	if len(body) > maxVersionDocumentBytes {
 		return errors.New("artifact: version.json too large")
 	}
 	got, err := versiondoc.Parse(body)

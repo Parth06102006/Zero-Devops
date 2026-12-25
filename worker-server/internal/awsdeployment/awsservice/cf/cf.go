@@ -23,6 +23,8 @@ import (
 	"Zero_Devops/worker_server/internal/awsdeployment/routing"
 )
 
+const invalidateAllPaths = "/*"
+
 type api interface {
 	GetDistribution(context.Context, *cloudfront.GetDistributionInput, ...func(*cloudfront.Options)) (*cloudfront.GetDistributionOutput, error)
 	ListTagsForResource(context.Context, *cloudfront.ListTagsForResourceInput, ...func(*cloudfront.Options)) (*cloudfront.ListTagsForResourceOutput, error)
@@ -41,11 +43,15 @@ type Binding struct {
 	OriginDomain   string
 	OriginPath     string
 }
+
+// Config defines the settings required by this adapter.
 type Config struct {
 	AccountID, Namespace, EndpointURL string
 	Bindings                          map[string]Binding
 	PollInterval, Timeout             time.Duration
 }
+
+// CDN manages project bindings and invalidation in CloudFront.
 type CDN struct {
 	client api
 	cfg    Config
@@ -67,28 +73,13 @@ func New(ctx context.Context, cfg Config, sdk aws.Config) (*CDN, error) {
 	return newWithClients(ctx, cfg, cloudfront.NewFromConfig(sdk, endpoint), sts.NewFromConfig(sdk, stsEndpoint))
 }
 func newWithClients(ctx context.Context, cfg Config, client api, identity identityAPI) (*CDN, error) {
-	if client == nil || identity == nil || len(cfg.AccountID) != 12 || strings.Trim(cfg.AccountID, "0123456789") != "" || cfg.Namespace == "" || cfg.PollInterval <= 0 || cfg.Timeout <= 0 || len(cfg.Bindings) == 0 {
+	if client == nil || identity == nil || len(cfg.AccountID) != 12 || strings.Trim(cfg.AccountID, "0123456789") != "" || cfg.Namespace == "" ||
+		cfg.PollInterval <= 0 || cfg.Timeout <= 0 || len(cfg.Bindings) == 0 {
 		return nil, errors.New("cf: clients, account, namespace, bindings and positive timeouts required")
 	}
-	bindings := map[string]Binding{}
-	ids := map[string]bool{}
-	hosts := map[string]bool{}
-	for project, b := range cfg.Bindings {
-		if err := routing.ValidateProject(project); err != nil {
-			return nil, err
-		}
-		if err := routing.ValidateHostname(b.Hostname); err != nil {
-			return nil, err
-		}
-		if err := routing.ValidateHostname(b.OriginDomain); err != nil {
-			return nil, err
-		}
-		if b.DistributionID == "" || strings.Trim(b.DistributionID, "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789") != "" || ids[b.DistributionID] || hosts[b.Hostname] || !strings.HasSuffix(b.OriginDomain, ".amazonaws.com") || !strings.HasPrefix(b.OriginPath, "/") || path.Clean(b.OriginPath) != b.OriginPath || !strings.HasSuffix(b.OriginPath, "/"+project) || strings.HasSuffix(b.OriginPath, "/") || strings.Contains(b.OriginPath, "..") || strings.ContainsAny(b.OriginPath, "\\?#%") {
-			return nil, errors.New("cf: invalid or shared project distribution binding")
-		}
-		ids[b.DistributionID] = true
-		hosts[b.Hostname] = true
-		bindings[project] = b
+	bindings, err := validatedBindings(cfg.Bindings)
+	if err != nil {
+		return nil, err
 	}
 	out, err := identity.GetCallerIdentity(ctx, &sts.GetCallerIdentityInput{})
 	if err != nil {
@@ -104,6 +95,33 @@ func newWithClients(ctx context.Context, cfg Config, client api, identity identi
 	cfg.Bindings = bindings
 	return &CDN{client: client, cfg: cfg}, nil
 }
+func validatedBindings(input map[string]Binding) (map[string]Binding, error) {
+	bindings := map[string]Binding{}
+	ids := map[string]bool{}
+	hosts := map[string]bool{}
+	for project, b := range input {
+		if err := routing.ValidateProject(project); err != nil {
+			return nil, err
+		}
+		if err := routing.ValidateHostname(b.Hostname); err != nil {
+			return nil, err
+		}
+		if err := routing.ValidateHostname(b.OriginDomain); err != nil {
+			return nil, err
+		}
+		if b.DistributionID == "" || strings.Trim(b.DistributionID, "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789") != "" || ids[b.DistributionID] ||
+			hosts[b.Hostname] || !strings.HasSuffix(b.OriginDomain, ".amazonaws.com") || !strings.HasPrefix(b.OriginPath, "/") ||
+			path.Clean(b.OriginPath) != b.OriginPath || !strings.HasSuffix(b.OriginPath, "/"+project) || strings.HasSuffix(b.OriginPath, "/") ||
+			strings.Contains(b.OriginPath, "..") || strings.ContainsAny(b.OriginPath, "\\?#%") {
+			return nil, errors.New("cf: invalid or shared project distribution binding")
+		}
+		ids[b.DistributionID] = true
+		hosts[b.Hostname] = true
+		bindings[project] = b
+	}
+	return bindings, nil
+}
+
 func (c *CDN) binding(ctx context.Context, project string) (Binding, error) {
 	if err := routing.ValidateProject(project); err != nil {
 		return Binding{}, err
@@ -124,47 +142,74 @@ func (c *CDN) binding(ctx context.Context, project string) (Binding, error) {
 	if aws.ToString(d.ARN) != resource || aws.ToString(d.Id) != b.DistributionID || aws.ToString(d.Status) != "Deployed" || d.DistributionConfig == nil {
 		return Binding{}, errors.New("cf: distribution identity or deployment status mismatch")
 	}
-	tags, err := c.client.ListTagsForResource(ctx, &cloudfront.ListTagsForResourceInput{Resource: aws.String(resource)})
-	if err != nil {
-		return Binding{}, fmt.Errorf("cf: read distribution tags: %w", err)
+	if err := c.verifyOwnership(ctx, project, resource); err != nil {
+		return Binding{}, err
 	}
-	if tags == nil || tags.Tags == nil {
-		return Binding{}, errors.New("cf: missing distribution ownership")
+	if err := verifyOrigin(d.DistributionConfig, b); err != nil {
+		return Binding{}, err
 	}
-	values := map[string]string{}
-	for _, tag := range tags.Tags.Items {
-		key := aws.ToString(tag.Key)
-		if _, duplicate := values[key]; duplicate {
-			return Binding{}, errors.New("cf: duplicate ownership tag")
-		}
-		values[key] = aws.ToString(tag.Value)
-	}
-	if values["deployer:project"] != project || values["deployer:namespace"] != c.cfg.Namespace {
-		return Binding{}, errors.New("cf: distribution ownership mismatch")
+	if err := verifyCacheBehavior(d.DistributionConfig.DefaultCacheBehavior); err != nil {
+		return Binding{}, err
 	}
 	cfg := d.DistributionConfig
-	if aws.ToString(cfg.ContinuousDeploymentPolicyId) != "" || aws.ToBool(cfg.Staging) {
-		return Binding{}, errors.New("cf: staging/continuous-deployment routing is not supported")
-	}
-	if !aws.ToBool(cfg.Enabled) || cfg.Origins == nil || aws.ToInt32(cfg.Origins.Quantity) != 1 || len(cfg.Origins.Items) != 1 || cfg.DefaultCacheBehavior == nil || (cfg.CacheBehaviors != nil && (aws.ToInt32(cfg.CacheBehaviors.Quantity) != 0 || len(cfg.CacheBehaviors.Items) != 0)) {
-		return Binding{}, errors.New("cf: project distribution must have a single S3 origin and default behavior")
-	}
-	origin := cfg.Origins.Items[0]
-	if aws.ToString(origin.DomainName) != b.OriginDomain || aws.ToString(origin.OriginPath) != b.OriginPath || origin.S3OriginConfig == nil || aws.ToString(origin.OriginAccessControlId) == "" || aws.ToString(cfg.DefaultCacheBehavior.TargetOriginId) != aws.ToString(origin.Id) || aws.ToString(cfg.DefaultRootObject) != "index.html" {
-		return Binding{}, errors.New("cf: project origin configuration mismatch")
-	}
-	behavior := cfg.DefaultCacheBehavior
-	if behavior.ViewerProtocolPolicy != types.ViewerProtocolPolicyRedirectToHttps && behavior.ViewerProtocolPolicy != types.ViewerProtocolPolicyHttpsOnly {
-		return Binding{}, errors.New("cf: HTTPS viewer policy required")
-	}
-	if (behavior.FunctionAssociations != nil && (aws.ToInt32(behavior.FunctionAssociations.Quantity) != 0 || len(behavior.FunctionAssociations.Items) != 0)) || (behavior.LambdaFunctionAssociations != nil && (aws.ToInt32(behavior.LambdaFunctionAssociations.Quantity) != 0 || len(behavior.LambdaFunctionAssociations.Items) != 0)) {
-		return Binding{}, errors.New("cf: request-rewriting functions are not supported by project binding")
-	}
 	if b.Hostname != aws.ToString(d.DomainName) && (cfg.Aliases == nil || !slices.Contains(cfg.Aliases.Items, b.Hostname)) {
 		return Binding{}, errors.New("cf: endpoint hostname is not bound to distribution")
 	}
 	return b, nil
 }
+
+func (c *CDN) verifyOwnership(ctx context.Context, project, resource string) error {
+	tags, err := c.client.ListTagsForResource(ctx, &cloudfront.ListTagsForResourceInput{Resource: aws.String(resource)})
+	if err != nil {
+		return fmt.Errorf("cf: read distribution tags: %w", err)
+	}
+	if tags == nil || tags.Tags == nil {
+		return errors.New("cf: missing distribution ownership")
+	}
+	values := map[string]string{}
+	for _, tag := range tags.Tags.Items {
+		key := aws.ToString(tag.Key)
+		if _, duplicate := values[key]; duplicate {
+			return errors.New("cf: duplicate ownership tag")
+		}
+		values[key] = aws.ToString(tag.Value)
+	}
+	if values["deployer:project"] != project || values["deployer:namespace"] != c.cfg.Namespace {
+		return errors.New("cf: distribution ownership mismatch")
+	}
+	return nil
+}
+
+func verifyOrigin(cfg *types.DistributionConfig, b Binding) error {
+	if aws.ToString(cfg.ContinuousDeploymentPolicyId) != "" || aws.ToBool(cfg.Staging) {
+		return errors.New("cf: staging/continuous-deployment routing is not supported")
+	}
+	if !aws.ToBool(cfg.Enabled) || cfg.Origins == nil || aws.ToInt32(cfg.Origins.Quantity) != 1 || len(cfg.Origins.Items) != 1 ||
+		cfg.DefaultCacheBehavior == nil || (cfg.CacheBehaviors != nil && (aws.ToInt32(cfg.CacheBehaviors.Quantity) != 0 || len(cfg.CacheBehaviors.Items) != 0)) {
+		return errors.New("cf: project distribution must have a single S3 origin and default behavior")
+	}
+	origin := cfg.Origins.Items[0]
+	if aws.ToString(origin.DomainName) != b.OriginDomain || aws.ToString(origin.OriginPath) != b.OriginPath || origin.S3OriginConfig == nil ||
+		aws.ToString(origin.OriginAccessControlId) == "" || aws.ToString(cfg.DefaultCacheBehavior.TargetOriginId) != aws.ToString(origin.Id) ||
+		aws.ToString(cfg.DefaultRootObject) != "index.html" {
+		return errors.New("cf: project origin configuration mismatch")
+	}
+	return nil
+}
+
+func verifyCacheBehavior(behavior *types.DefaultCacheBehavior) error {
+	if behavior.ViewerProtocolPolicy != types.ViewerProtocolPolicyRedirectToHttps && behavior.ViewerProtocolPolicy != types.ViewerProtocolPolicyHttpsOnly {
+		return errors.New("cf: HTTPS viewer policy required")
+	}
+	if (behavior.FunctionAssociations != nil && (aws.ToInt32(behavior.FunctionAssociations.Quantity) != 0 ||
+		len(behavior.FunctionAssociations.Items) != 0)) || (behavior.LambdaFunctionAssociations != nil &&
+		(aws.ToInt32(behavior.LambdaFunctionAssociations.Quantity) != 0 || len(behavior.LambdaFunctionAssociations.Items) != 0)) {
+		return errors.New("cf: request-rewriting functions are not supported by project binding")
+	}
+	return nil
+}
+
+// Endpoint returns the public URL for the bound project.
 func (c *CDN) Endpoint(ctx context.Context, project string) (string, error) {
 	b, err := c.binding(ctx, project)
 	if err != nil {
@@ -173,7 +218,9 @@ func (c *CDN) Endpoint(ctx context.Context, project string) (string, error) {
 	return "https://" + b.Hostname, nil
 }
 func validInvalidation(i *types.Invalidation, id, caller string) error {
-	if i == nil || aws.ToString(i.Id) == "" || (id != "" && aws.ToString(i.Id) != id) || i.InvalidationBatch == nil || aws.ToString(i.InvalidationBatch.CallerReference) != caller || i.InvalidationBatch.Paths == nil || aws.ToInt32(i.InvalidationBatch.Paths.Quantity) != 1 || !slices.Equal(i.InvalidationBatch.Paths.Items, []string{"/*"}) {
+	if i == nil || aws.ToString(i.Id) == "" || (id != "" && aws.ToString(i.Id) != id) ||
+		i.InvalidationBatch == nil || aws.ToString(i.InvalidationBatch.CallerReference) != caller || i.InvalidationBatch.Paths == nil ||
+		aws.ToInt32(i.InvalidationBatch.Paths.Quantity) != 1 || !slices.Equal(i.InvalidationBatch.Paths.Items, []string{invalidateAllPaths}) {
 		return errors.New("cf: invalidation identity or scope mismatch")
 	}
 	if aws.ToString(i.Status) != "Completed" && aws.ToString(i.Status) != "InProgress" {
@@ -196,7 +243,9 @@ func (c *CDN) InvalidateProject(ctx context.Context, project string) error {
 		return err
 	}
 	caller := hex.EncodeToString(random[:])
-	out, err := c.client.CreateInvalidation(ctx, &cloudfront.CreateInvalidationInput{DistributionId: aws.String(b.DistributionID), InvalidationBatch: &types.InvalidationBatch{CallerReference: aws.String(caller), Paths: &types.Paths{Quantity: aws.Int32(1), Items: []string{"/*"}}}})
+	out, err := c.client.CreateInvalidation(ctx, &cloudfront.CreateInvalidationInput{DistributionId: aws.String(b.DistributionID),
+		InvalidationBatch: &types.InvalidationBatch{CallerReference: aws.String(caller),
+			Paths: &types.Paths{Quantity: aws.Int32(1), Items: []string{invalidateAllPaths}}}})
 	if err != nil {
 		return fmt.Errorf("cf: create invalidation (may have applied): %w", err)
 	}

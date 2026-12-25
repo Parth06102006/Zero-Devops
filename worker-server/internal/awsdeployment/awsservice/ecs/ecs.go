@@ -26,6 +26,14 @@ import (
 	"Zero_Devops/worker_server/internal/awsdeployment/routing"
 )
 
+const (
+	minimumHealthyPercent   = 100
+	maximumRolloutPercent   = 200
+	healthCheckGraceSeconds = 30
+)
+
+const awsPartition = "aws"
+
 const ownerKey = "deployer:project"
 const namespaceKey = "deployer:namespace"
 
@@ -109,30 +117,86 @@ func newWithClients(ctx context.Context, cfg Config, client api, identity identi
 	if client == nil || identity == nil || routes == nil {
 		return nil, errors.New("ecs: clients and verified routing adapter are required")
 	}
-	cluster, err := arn.Parse(cfg.ClusterARN)
-	if err != nil || cluster.Partition != "aws" || cluster.Service != "ecs" || cluster.AccountID != cfg.AccountID || cluster.Region != cfg.Region || !strings.HasPrefix(cluster.Resource, "cluster/") || !ecsName.MatchString(strings.TrimPrefix(cluster.Resource, "cluster/")) {
-		return nil, errors.New("ecs: invalid trusted cluster ARN")
-	}
-	if len(cfg.AccountID) != 12 || strings.Trim(cfg.AccountID, "0123456789") != "" || cfg.Region == "" || strings.HasPrefix(cfg.Region, "cn-") || strings.HasPrefix(cfg.Region, "us-gov-") || client.Options().Region != cfg.Region {
-		return nil, errors.New("ecs: invalid account or client region")
-	}
-	if !routing.ValidNamespace(cfg.Namespace) || !ecsName.MatchString(cfg.Namespace) || !component.MatchString(cfg.RepositoryPrefix) || len(cfg.RepositoryPrefix) > 200 || !containerName.MatchString(cfg.ContainerName) || len(cfg.ContainerName) > 255 {
-		return nil, errors.New("ecs: invalid resource namespace, repository prefix or container name")
-	}
-	if err := routing.ValidateHostNamespace(cfg.BaseDomain); err != nil {
+	clusterName, err := trustedClusterName(cfg)
+	if err != nil {
 		return nil, err
 	}
-	if cfg.ContainerPort < 1 || cfg.ContainerPort > 65535 || cfg.DesiredCount < 1 || cfg.DesiredCount > 10 || cfg.LogGroup == "" || cfg.PollInterval <= 0 || cfg.StabilityTimeout <= 0 || cfg.StabilityTimeout > MaxStabilityTimeout || (cfg.EndpointScheme != "http" && cfg.EndpointScheme != "https") {
-		return nil, errors.New("ecs: invalid port, count, logs, polling or endpoint scheme")
+	if len(cfg.AccountID) != 12 || strings.Trim(cfg.AccountID, "0123456789") != "" || cfg.Region == "" || strings.HasPrefix(cfg.Region, "cn-") ||
+		strings.HasPrefix(cfg.Region, "us-gov-") || client.Options().Region != cfg.Region {
+		return nil, errors.New("ecs: invalid account or client region")
 	}
+	if err := validateTaskConfig(cfg); err != nil {
+		return nil, err
+	}
+	if err := validateRoles(cfg); err != nil {
+		return nil, err
+	}
+	if err := validateNetwork(cfg); err != nil {
+		return nil, err
+	}
+	if err := verifyCaller(ctx, identity, cfg.AccountID); err != nil {
+		return nil, err
+	}
+	cfg.Subnets = slices.Clone(cfg.Subnets)
+	cfg.SecurityGroups = slices.Clone(cfg.SecurityGroups)
+	return &Runner{client: client, routes: routes, cfg: cfg, clusterName: clusterName, expected: map[string]string{}}, nil
+}
+
+func trustedClusterName(cfg Config) (string, error) {
+	cluster, err := arn.Parse(cfg.ClusterARN)
+	if err != nil || cluster.Partition != awsPartition || cluster.Service != "ecs" || cluster.AccountID != cfg.AccountID ||
+		cluster.Region != cfg.Region || !strings.HasPrefix(cluster.Resource, "cluster/") ||
+		!ecsName.MatchString(strings.TrimPrefix(cluster.Resource, "cluster/")) {
+		return "", errors.New("ecs: invalid trusted cluster ARN")
+	}
+	return strings.TrimPrefix(cluster.Resource, "cluster/"), nil
+}
+
+func verifyCaller(ctx context.Context, identity identityAPI, accountID string) error {
+	out, err := identity.GetCallerIdentity(ctx, &sts.GetCallerIdentityInput{})
+	if err != nil {
+		return fmt.Errorf("ecs: verify caller identity: %w", err)
+	}
+	if out == nil || aws.ToString(out.Account) != accountID {
+		return errors.New("ecs: caller account mismatch")
+	}
+	id, err := arn.Parse(aws.ToString(out.Arn))
+	if err != nil || id.Partition != awsPartition || id.AccountID != accountID || (id.Service != "sts" && id.Service != "iam") {
+		return errors.New("ecs: caller ARN mismatch")
+	}
+	return nil
+}
+
+func validateTaskConfig(cfg Config) error {
+	if !routing.ValidNamespace(cfg.Namespace) || !ecsName.MatchString(cfg.Namespace) || !component.MatchString(cfg.RepositoryPrefix) ||
+		len(cfg.RepositoryPrefix) > 200 || !containerName.MatchString(cfg.ContainerName) || len(cfg.ContainerName) > 255 {
+		return errors.New("ecs: invalid resource namespace, repository prefix or container name")
+	}
+	if err := routing.ValidateHostNamespace(cfg.BaseDomain); err != nil {
+		return err
+	}
+	if cfg.ContainerPort < 1 || cfg.ContainerPort > 65535 || cfg.DesiredCount < 1 || cfg.DesiredCount > 10 || cfg.LogGroup == "" ||
+		cfg.PollInterval <= 0 || cfg.StabilityTimeout <= 0 || cfg.StabilityTimeout > MaxStabilityTimeout || (cfg.EndpointScheme != "http" &&
+		cfg.EndpointScheme != "https") {
+		return errors.New("ecs: invalid port, count, logs, polling or endpoint scheme")
+	}
+	return nil
+}
+
+func validateRoles(cfg Config) error {
 	for _, role := range []string{cfg.ExecutionRoleARN, cfg.TaskRoleARN} {
 		id, err := arn.Parse(role)
-		if err != nil || id.Partition != "aws" || id.Service != "iam" || id.AccountID != cfg.AccountID || id.Region != "" || !strings.HasPrefix(id.Resource, "role/") || len(id.Resource) <= len("role/") {
-			return nil, errors.New("ecs: role ARN is outside trusted account")
+		if err != nil || id.Partition != awsPartition || id.Service != "iam" || id.AccountID != cfg.AccountID || id.Region != "" ||
+			!strings.HasPrefix(id.Resource, "role/") || len(id.Resource) <= len("role/") {
+			return errors.New("ecs: role ARN is outside trusted account")
 		}
 	}
+	return nil
+}
+
+func validateNetwork(cfg Config) error {
 	if len(cfg.Subnets) < 1 || len(cfg.Subnets) > 16 || len(cfg.SecurityGroups) < 1 || len(cfg.SecurityGroups) > 5 {
-		return nil, errors.New("ecs: subnet and security group IDs are required")
+		return errors.New("ecs: subnet and security group IDs are required")
 	}
 	for _, list := range []struct {
 		ids    []string
@@ -141,25 +205,12 @@ func newWithClients(ctx context.Context, cfg Config, client api, identity identi
 		seen := map[string]bool{}
 		for _, id := range list.ids {
 			if !resourceID.MatchString(id) || !strings.HasPrefix(id, list.prefix) || seen[id] {
-				return nil, errors.New("ecs: invalid or duplicate network resource ID")
+				return errors.New("ecs: invalid or duplicate network resource ID")
 			}
 			seen[id] = true
 		}
 	}
-	out, err := identity.GetCallerIdentity(ctx, &sts.GetCallerIdentityInput{})
-	if err != nil {
-		return nil, fmt.Errorf("ecs: verify caller identity: %w", err)
-	}
-	if out == nil || aws.ToString(out.Account) != cfg.AccountID {
-		return nil, errors.New("ecs: caller account mismatch")
-	}
-	id, err := arn.Parse(aws.ToString(out.Arn))
-	if err != nil || id.Partition != "aws" || id.AccountID != cfg.AccountID || (id.Service != "sts" && id.Service != "iam") {
-		return nil, errors.New("ecs: caller ARN mismatch")
-	}
-	cfg.Subnets = slices.Clone(cfg.Subnets)
-	cfg.SecurityGroups = slices.Clone(cfg.SecurityGroups)
-	return &Runner{client: client, routes: routes, cfg: cfg, clusterName: strings.TrimPrefix(cluster.Resource, "cluster/"), expected: map[string]string{}}, nil
+	return nil
 }
 
 func (r *Runner) name(project string) (string, error) {
@@ -200,7 +251,8 @@ func (r *Runner) target(ctx context.Context, project string, ensure bool) (strin
 		return "", fmt.Errorf("ecs: verify routing: %w", err)
 	}
 	id, err := arn.Parse(target)
-	if err != nil || id.Partition != "aws" || id.Service != "elasticloadbalancing" || id.Region != r.cfg.Region || id.AccountID != r.cfg.AccountID || !strings.HasPrefix(id.Resource, "targetgroup/") || len(strings.Split(id.Resource, "/")) != 3 {
+	if err != nil || id.Partition != awsPartition || id.Service != "elasticloadbalancing" || id.Region != r.cfg.Region || id.AccountID != r.cfg.AccountID ||
+		!strings.HasPrefix(id.Resource, "targetgroup/") || len(strings.Split(id.Resource, "/")) != 3 {
 		return "", errors.New("ecs: target group ARN is outside trusted account and region")
 	}
 	return target, nil
@@ -217,7 +269,8 @@ func (r *Runner) network() *types.NetworkConfiguration {
 	if r.cfg.AssignPublicIP {
 		public = types.AssignPublicIpEnabled
 	}
-	return &types.NetworkConfiguration{AwsvpcConfiguration: &types.AwsVpcConfiguration{Subnets: slices.Clone(r.cfg.Subnets), SecurityGroups: slices.Clone(r.cfg.SecurityGroups), AssignPublicIp: public}}
+	return &types.NetworkConfiguration{AwsvpcConfiguration: &types.AwsVpcConfiguration{Subnets: slices.Clone(r.cfg.Subnets),
+		SecurityGroups: slices.Clone(r.cfg.SecurityGroups), AssignPublicIp: public}}
 }
 func (r *Runner) verifyRevision(project, revision string) error {
 	name, err := r.name(project)
@@ -225,7 +278,8 @@ func (r *Runner) verifyRevision(project, revision string) error {
 		return err
 	}
 	id, err := arn.Parse(revision)
-	if err != nil || id.Partition != "aws" || id.Service != "ecs" || id.Region != r.cfg.Region || id.AccountID != r.cfg.AccountID || !strings.HasPrefix(id.Resource, "task-definition/"+name+":") {
+	if err != nil || id.Partition != awsPartition || id.Service != "ecs" || id.Region != r.cfg.Region || id.AccountID != r.cfg.AccountID ||
+		!strings.HasPrefix(id.Resource, "task-definition/"+name+":") {
 		return errors.New("ecs: revision is outside the project task family")
 	}
 	v := strings.TrimPrefix(id.Resource, "task-definition/"+name+":")
@@ -240,14 +294,16 @@ func (r *Runner) describe(ctx context.Context, project, target string) (*types.S
 	if err != nil {
 		return nil, err
 	}
-	out, err := r.client.DescribeServices(ctx, &awsecs.DescribeServicesInput{Cluster: aws.String(r.cfg.ClusterARN), Services: []string{name}, Include: []types.ServiceField{types.ServiceFieldTags}})
+	out, err := r.client.DescribeServices(ctx, &awsecs.DescribeServicesInput{Cluster: aws.String(r.cfg.ClusterARN), Services: []string{name},
+		Include: []types.ServiceField{types.ServiceFieldTags}})
 	if err != nil {
 		return nil, fmt.Errorf("ecs: describe service: %w", err)
 	}
 	if out == nil {
 		return nil, errors.New("ecs: empty service response")
 	}
-	if len(out.Services) == 0 && len(out.Failures) == 1 && aws.ToString(out.Failures[0].Reason) == "MISSING" && (aws.ToString(out.Failures[0].Arn) == name || aws.ToString(out.Failures[0].Arn) == r.serviceARN(name)) {
+	if len(out.Services) == 0 && len(out.Failures) == 1 && aws.ToString(out.Failures[0].Reason) == "MISSING" &&
+		(aws.ToString(out.Failures[0].Arn) == name || aws.ToString(out.Failures[0].Arn) == r.serviceARN(name)) {
 		return nil, nil
 	}
 	if len(out.Failures) != 0 || len(out.Services) != 1 {
@@ -267,20 +323,33 @@ func (r *Runner) verifyService(s *types.Service, project, target string) error {
 	if err != nil {
 		return err
 	}
-	if s == nil || aws.ToString(s.ServiceName) != name || aws.ToString(s.ServiceArn) != r.serviceARN(name) || aws.ToString(s.ClusterArn) != r.cfg.ClusterARN || aws.ToString(s.Status) != "ACTIVE" {
+	if s == nil || aws.ToString(s.ServiceName) != name || aws.ToString(s.ServiceArn) != r.serviceARN(name) ||
+		aws.ToString(s.ClusterArn) != r.cfg.ClusterARN || aws.ToString(s.Status) != "ACTIVE" {
 		return errors.New("ecs: service identity or status mismatch")
 	}
 	if err := r.verifyTags(s.Tags, project); err != nil {
 		return err
 	}
-	if s.LaunchType != types.LaunchTypeFargate || s.DeploymentController == nil || s.DeploymentController.Type != types.DeploymentControllerTypeEcs || s.DesiredCount != r.cfg.DesiredCount || len(s.LoadBalancers) != 1 {
+	if s.LaunchType != types.LaunchTypeFargate || s.DeploymentController == nil || s.DeploymentController.Type != types.DeploymentControllerTypeEcs ||
+		s.DesiredCount != r.cfg.DesiredCount || len(s.LoadBalancers) != 1 {
 		return errors.New("ecs: service deployment configuration mismatch")
 	}
-	if s.DeploymentConfiguration == nil || s.DeploymentConfiguration.DeploymentCircuitBreaker == nil || !s.DeploymentConfiguration.DeploymentCircuitBreaker.Enable || s.DeploymentConfiguration.DeploymentCircuitBreaker.Rollback || aws.ToInt32(s.DeploymentConfiguration.MinimumHealthyPercent) != 100 || aws.ToInt32(s.DeploymentConfiguration.MaximumPercent) != 200 {
+	if s.DeploymentConfiguration == nil || s.DeploymentConfiguration.DeploymentCircuitBreaker == nil ||
+		!s.DeploymentConfiguration.DeploymentCircuitBreaker.Enable || s.DeploymentConfiguration.DeploymentCircuitBreaker.Rollback ||
+		aws.ToInt32(s.DeploymentConfiguration.MinimumHealthyPercent) != minimumHealthyPercent ||
+		aws.ToInt32(s.DeploymentConfiguration.MaximumPercent) != maximumRolloutPercent {
 		return errors.New("ecs: service circuit breaker or rollout policy mismatch")
 	}
+	if err := r.verifyServiceNetwork(s, target); err != nil {
+		return err
+	}
+	return r.verifyRevision(project, aws.ToString(s.TaskDefinition))
+}
+
+func (r *Runner) verifyServiceNetwork(s *types.Service, target string) error {
 	lb := s.LoadBalancers[0]
-	if aws.ToString(lb.TargetGroupArn) != target || aws.ToString(lb.ContainerName) != r.cfg.ContainerName || aws.ToInt32(lb.ContainerPort) != r.cfg.ContainerPort || lb.LoadBalancerName != nil {
+	if aws.ToString(lb.TargetGroupArn) != target || aws.ToString(lb.ContainerName) != r.cfg.ContainerName ||
+		aws.ToInt32(lb.ContainerPort) != r.cfg.ContainerPort || lb.LoadBalancerName != nil {
 		return errors.New("ecs: service load balancer mismatch")
 	}
 	net := s.NetworkConfiguration
@@ -291,7 +360,7 @@ func (r *Runner) verifyService(s *types.Service, project, target string) error {
 	if v.AssignPublicIp != want.AssignPublicIp || !sameSet(v.Subnets, want.Subnets) || !sameSet(v.SecurityGroups, want.SecurityGroups) {
 		return errors.New("ecs: service network configuration mismatch")
 	}
-	return r.verifyRevision(project, aws.ToString(s.TaskDefinition))
+	return nil
 }
 
 // EnsureService reconciles routing and verifies an existing service. ECS cannot
@@ -340,7 +409,8 @@ func (r *Runner) CurrentRevision(ctx context.Context, project string) (string, e
 // verifyRetainedTask proves the exact previous task is owned and ACTIVE before
 // replacing a healthy service; INACTIVE tasks can run but cannot be restored.
 func (r *Runner) verifyRetainedTask(ctx context.Context, project, revision string) error {
-	out, err := r.client.DescribeTaskDefinition(ctx, &awsecs.DescribeTaskDefinitionInput{TaskDefinition: aws.String(revision), Include: []types.TaskDefinitionField{types.TaskDefinitionFieldTags}})
+	out, err := r.client.DescribeTaskDefinition(ctx, &awsecs.DescribeTaskDefinitionInput{TaskDefinition: aws.String(revision),
+		Include: []types.TaskDefinitionField{types.TaskDefinitionFieldTags}})
 	if err != nil {
 		return fmt.Errorf("ecs: verify rollback target: %w", err)
 	}
@@ -366,13 +436,39 @@ func (r *Runner) verifyImage(project, image string) error {
 }
 func (r *Runner) task(project, image string, version int) *awsecs.RegisterTaskDefinitionInput {
 	name, _ := r.name(project)
-	return &awsecs.RegisterTaskDefinitionInput{Family: aws.String(name), Cpu: aws.String("256"), Memory: aws.String("512"), NetworkMode: types.NetworkModeAwsvpc, RequiresCompatibilities: []types.Compatibility{types.CompatibilityFargate}, ExecutionRoleArn: aws.String(r.cfg.ExecutionRoleARN), TaskRoleArn: aws.String(r.cfg.TaskRoleARN), RuntimePlatform: &types.RuntimePlatform{CpuArchitecture: types.CPUArchitectureX8664, OperatingSystemFamily: types.OSFamilyLinux}, Tags: r.tags(project), ContainerDefinitions: []types.ContainerDefinition{{Name: aws.String(r.cfg.ContainerName), Image: aws.String(image), Essential: aws.Bool(true), PortMappings: []types.PortMapping{{ContainerPort: aws.Int32(r.cfg.ContainerPort), HostPort: aws.Int32(r.cfg.ContainerPort), Protocol: types.TransportProtocolTcp}}, Environment: []types.KeyValuePair{{Name: aws.String("APP_VERSION"), Value: aws.String(strconv.Itoa(version))}}, LogConfiguration: &types.LogConfiguration{LogDriver: types.LogDriverAwslogs, Options: map[string]string{"awslogs-group": r.cfg.LogGroup, "awslogs-region": r.cfg.Region, "awslogs-stream-prefix": project}}}}}
+	return &awsecs.RegisterTaskDefinitionInput{Family: aws.String(name), Cpu: aws.String("256"), Memory: aws.String("512"),
+		NetworkMode: types.NetworkModeAwsvpc, RequiresCompatibilities: []types.Compatibility{types.CompatibilityFargate},
+		ExecutionRoleArn: aws.String(r.cfg.ExecutionRoleARN), TaskRoleArn: aws.String(r.cfg.TaskRoleARN),
+		RuntimePlatform: &types.RuntimePlatform{CpuArchitecture: types.CPUArchitectureX8664, OperatingSystemFamily: types.OSFamilyLinux},
+		Tags:            r.tags(project), ContainerDefinitions: []types.ContainerDefinition{{Name: aws.String(r.cfg.ContainerName), Image: aws.String(image),
+			Essential: aws.Bool(true), PortMappings: []types.PortMapping{{ContainerPort: aws.Int32(r.cfg.ContainerPort),
+				HostPort: aws.Int32(r.cfg.ContainerPort), Protocol: types.TransportProtocolTcp}},
+			Environment: []types.KeyValuePair{{Name: aws.String("APP_VERSION"), Value: aws.String(strconv.Itoa(version))}},
+			LogConfiguration: &types.LogConfiguration{LogDriver: types.LogDriverAwslogs, Options: map[string]string{"awslogs-group": r.cfg.LogGroup,
+				"awslogs-region": r.cfg.Region, "awslogs-stream-prefix": project}}}}}
 }
 func (r *Runner) remember(project, revision string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.expected[project] = revision
 }
+func (r *Runner) verifyDeployableService(ctx context.Context, project string, s *types.Service) error {
+	if s != nil {
+		stable, err := stableService(s, aws.ToString(s.TaskDefinition))
+		if err != nil {
+			return err
+		}
+		if !stable {
+			return errors.New("ecs: cannot deploy over unstable service")
+		}
+		if err := r.verifyRetainedTask(ctx, project, aws.ToString(s.TaskDefinition)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Deploy verifies and registers a task revision, then attaches it to the project service.
 func (r *Runner) Deploy(ctx context.Context, project, image string, version int) (string, error) {
 	name, err := r.name(project)
 	if err != nil {
@@ -392,17 +488,8 @@ func (r *Runner) Deploy(ctx context.Context, project, image string, version int)
 	if err != nil {
 		return "", err
 	}
-	if s != nil {
-		stable, err := stableService(s, aws.ToString(s.TaskDefinition))
-		if err != nil {
-			return "", err
-		}
-		if !stable {
-			return "", errors.New("ecs: cannot deploy over unstable service")
-		}
-		if err := r.verifyRetainedTask(ctx, project, aws.ToString(s.TaskDefinition)); err != nil {
-			return "", err
-		}
+	if err := r.verifyDeployableService(ctx, project, s); err != nil {
+		return "", err
 	}
 	out, err := r.client.RegisterTaskDefinition(ctx, r.task(project, image, version))
 	if err != nil {
@@ -420,7 +507,8 @@ func (r *Runner) Deploy(ctx context.Context, project, image string, version int)
 	if err := r.verifyTask(out.TaskDefinition, out.Tags, project); err != nil {
 		return revision, err
 	}
-	if len(out.TaskDefinition.ContainerDefinitions) != 1 || aws.ToString(out.TaskDefinition.ContainerDefinitions[0].Image) != image || aws.ToString(out.TaskDefinition.ContainerDefinitions[0].Environment[0].Value) != strconv.Itoa(version) {
+	if len(out.TaskDefinition.ContainerDefinitions) != 1 || aws.ToString(out.TaskDefinition.ContainerDefinitions[0].Image) != image ||
+		aws.ToString(out.TaskDefinition.ContainerDefinitions[0].Environment[0].Value) != strconv.Itoa(version) {
 		return revision, errors.New("ecs: registered image or version mismatch")
 	}
 	r.remember(project, revision)
@@ -428,7 +516,15 @@ func (r *Runner) Deploy(ctx context.Context, project, image string, version int)
 		return revision, r.update(ctx, project, target, revision)
 	}
 	sum := sha256.Sum256([]byte(r.cfg.ClusterARN + "/" + name + "/" + revision))
-	created, err := r.client.CreateService(ctx, &awsecs.CreateServiceInput{Cluster: aws.String(r.cfg.ClusterARN), ServiceName: aws.String(name), ClientToken: aws.String(hex.EncodeToString(sum[:16])), TaskDefinition: aws.String(revision), DesiredCount: aws.Int32(r.cfg.DesiredCount), LaunchType: types.LaunchTypeFargate, DeploymentController: &types.DeploymentController{Type: types.DeploymentControllerTypeEcs}, DeploymentConfiguration: &types.DeploymentConfiguration{MinimumHealthyPercent: aws.Int32(100), MaximumPercent: aws.Int32(200), DeploymentCircuitBreaker: &types.DeploymentCircuitBreaker{Enable: true, Rollback: false}}, NetworkConfiguration: r.network(), LoadBalancers: []types.LoadBalancer{{TargetGroupArn: aws.String(target), ContainerName: aws.String(r.cfg.ContainerName), ContainerPort: aws.Int32(r.cfg.ContainerPort)}}, HealthCheckGracePeriodSeconds: aws.Int32(30), Tags: r.tags(project), PropagateTags: types.PropagateTagsService})
+	created, err := r.client.CreateService(ctx, &awsecs.CreateServiceInput{Cluster: aws.String(r.cfg.ClusterARN), ServiceName: aws.String(name),
+		ClientToken: aws.String(hex.EncodeToString(sum[:16])), TaskDefinition: aws.String(revision), DesiredCount: aws.Int32(r.cfg.DesiredCount),
+		LaunchType: types.LaunchTypeFargate, DeploymentController: &types.DeploymentController{Type: types.DeploymentControllerTypeEcs},
+		DeploymentConfiguration: &types.DeploymentConfiguration{MinimumHealthyPercent: aws.Int32(minimumHealthyPercent),
+			MaximumPercent:           aws.Int32(maximumRolloutPercent),
+			DeploymentCircuitBreaker: &types.DeploymentCircuitBreaker{Enable: true, Rollback: false}}, NetworkConfiguration: r.network(),
+		LoadBalancers: []types.LoadBalancer{{TargetGroupArn: aws.String(target), ContainerName: aws.String(r.cfg.ContainerName),
+			ContainerPort: aws.Int32(r.cfg.ContainerPort)}}, HealthCheckGracePeriodSeconds: aws.Int32(healthCheckGraceSeconds), Tags: r.tags(project),
+		PropagateTags: types.PropagateTagsService})
 	if err != nil {
 		return revision, fmt.Errorf("ecs: create service (may have applied; retry reconciles it): %w", err)
 	}
@@ -445,7 +541,8 @@ func (r *Runner) Deploy(ctx context.Context, project, image string, version int)
 }
 func (r *Runner) update(ctx context.Context, project, target, revision string) error {
 	name, _ := r.name(project)
-	out, err := r.client.UpdateService(ctx, &awsecs.UpdateServiceInput{Cluster: aws.String(r.cfg.ClusterARN), Service: aws.String(name), TaskDefinition: aws.String(revision)})
+	out, err := r.client.UpdateService(ctx, &awsecs.UpdateServiceInput{Cluster: aws.String(r.cfg.ClusterARN), Service: aws.String(name),
+		TaskDefinition: aws.String(revision)})
 	if err != nil {
 		return fmt.Errorf("ecs: update service (may have applied): %w", err)
 	}
@@ -468,7 +565,8 @@ func stableService(s *types.Service, revision string) (bool, error) {
 	if aws.ToString(s.TaskDefinition) != revision {
 		return false, errors.New("ecs: service no longer points to expected revision")
 	}
-	for _, d := range s.Deployments {
+	for i := range s.Deployments {
+		d := &s.Deployments[i]
 		if aws.ToString(d.Status) == "PRIMARY" && d.RolloutState == types.DeploymentRolloutStateFailed {
 			return false, fmt.Errorf("ecs: deployment failed: %s", aws.ToString(d.RolloutStateReason))
 		}
@@ -477,8 +575,11 @@ func stableService(s *types.Service, revision string) (bool, error) {
 		return false, nil
 	}
 	d := s.Deployments[0]
-	return aws.ToString(d.Status) == "PRIMARY" && aws.ToString(d.TaskDefinition) == revision && d.RolloutState == types.DeploymentRolloutStateCompleted && d.RunningCount == s.DesiredCount && d.PendingCount == 0, nil
+	return aws.ToString(d.Status) == "PRIMARY" && aws.ToString(d.TaskDefinition) == revision &&
+		d.RolloutState == types.DeploymentRolloutStateCompleted && d.RunningCount == s.DesiredCount && d.PendingCount == 0, nil
 }
+
+// WaitStable waits for the project's ECS service to stabilize on the requested revision.
 func (r *Runner) WaitStable(ctx context.Context, project string) error {
 	if _, err := r.name(project); err != nil {
 		return err
@@ -537,14 +638,23 @@ func (r *Runner) verifyTask(task *types.TaskDefinition, tags []types.Tag, projec
 		return err
 	}
 	name, _ := r.name(project)
-	if aws.ToString(task.Family) != name || task.Status != types.TaskDefinitionStatusActive || task.NetworkMode != types.NetworkModeAwsvpc || aws.ToString(task.Cpu) != "256" || aws.ToString(task.Memory) != "512" || !slices.Contains(task.RequiresCompatibilities, types.CompatibilityFargate) || aws.ToString(task.ExecutionRoleArn) != r.cfg.ExecutionRoleARN || aws.ToString(task.TaskRoleArn) != r.cfg.TaskRoleARN || len(task.ContainerDefinitions) != 1 {
+	if aws.ToString(task.Family) != name || task.Status != types.TaskDefinitionStatusActive || task.NetworkMode != types.NetworkModeAwsvpc ||
+		aws.ToString(task.Cpu) != "256" || aws.ToString(task.Memory) != "512" || !slices.Contains(task.RequiresCompatibilities,
+		types.CompatibilityFargate) || aws.ToString(task.ExecutionRoleArn) != r.cfg.ExecutionRoleARN ||
+		aws.ToString(task.TaskRoleArn) != r.cfg.TaskRoleARN || len(task.ContainerDefinitions) != 1 {
 		return errors.New("ecs: task definition configuration mismatch")
 	}
-	if task.RuntimePlatform == nil || task.RuntimePlatform.CpuArchitecture != types.CPUArchitectureX8664 || task.RuntimePlatform.OperatingSystemFamily != types.OSFamilyLinux {
+	if task.RuntimePlatform == nil || task.RuntimePlatform.CpuArchitecture != types.CPUArchitectureX8664 ||
+		task.RuntimePlatform.OperatingSystemFamily != types.OSFamilyLinux {
 		return errors.New("ecs: task runtime platform mismatch")
 	}
-	c := task.ContainerDefinitions[0]
-	if c.LogConfiguration == nil || c.LogConfiguration.LogDriver != types.LogDriverAwslogs || len(c.LogConfiguration.Options) != 3 || c.LogConfiguration.Options["awslogs-group"] != r.cfg.LogGroup || c.LogConfiguration.Options["awslogs-region"] != r.cfg.Region || c.LogConfiguration.Options["awslogs-stream-prefix"] != project {
+	return r.verifyContainer(task.ContainerDefinitions[0], project)
+}
+
+func (r *Runner) verifyContainer(c types.ContainerDefinition, project string) error {
+	if c.LogConfiguration == nil || c.LogConfiguration.LogDriver != types.LogDriverAwslogs || len(c.LogConfiguration.Options) != 3 ||
+		c.LogConfiguration.Options["awslogs-group"] != r.cfg.LogGroup || c.LogConfiguration.Options["awslogs-region"] != r.cfg.Region ||
+		c.LogConfiguration.Options["awslogs-stream-prefix"] != project {
 		return errors.New("ecs: task logging configuration mismatch")
 	}
 	if aws.ToString(c.Name) != r.cfg.ContainerName || !aws.ToBool(c.Essential) {
@@ -553,6 +663,10 @@ func (r *Runner) verifyTask(task *types.TaskDefinition, tags []types.Tag, projec
 	if err := r.verifyImage(project, aws.ToString(c.Image)); err != nil {
 		return err
 	}
+	return r.verifyContainerVersionAndPort(c)
+}
+
+func (r *Runner) verifyContainerVersionAndPort(c types.ContainerDefinition) error {
 	if len(c.Environment) != 1 || aws.ToString(c.Environment[0].Name) != "APP_VERSION" {
 		return errors.New("ecs: task version environment mismatch")
 	}
@@ -561,7 +675,8 @@ func (r *Runner) verifyTask(task *types.TaskDefinition, tags []types.Tag, projec
 	if err != nil || n < 1 || strconv.Itoa(n) != v {
 		return errors.New("ecs: invalid task version")
 	}
-	if len(c.PortMappings) != 1 || aws.ToInt32(c.PortMappings[0].ContainerPort) != r.cfg.ContainerPort || aws.ToInt32(c.PortMappings[0].HostPort) != r.cfg.ContainerPort || c.PortMappings[0].Protocol != types.TransportProtocolTcp {
+	if len(c.PortMappings) != 1 || aws.ToInt32(c.PortMappings[0].ContainerPort) != r.cfg.ContainerPort ||
+		aws.ToInt32(c.PortMappings[0].HostPort) != r.cfg.ContainerPort || c.PortMappings[0].Protocol != types.TransportProtocolTcp {
 		return errors.New("ecs: task port mismatch")
 	}
 	return nil
@@ -587,7 +702,8 @@ func (r *Runner) Rollback(ctx context.Context, project, revision string) error {
 	if s == nil {
 		return errors.New("ecs: cannot roll back missing service")
 	}
-	out, err := r.client.DescribeTaskDefinition(ctx, &awsecs.DescribeTaskDefinitionInput{TaskDefinition: aws.String(revision), Include: []types.TaskDefinitionField{types.TaskDefinitionFieldTags}})
+	out, err := r.client.DescribeTaskDefinition(ctx, &awsecs.DescribeTaskDefinitionInput{TaskDefinition: aws.String(revision),
+		Include: []types.TaskDefinitionField{types.TaskDefinitionFieldTags}})
 	if err != nil {
 		return fmt.Errorf("ecs: describe rollback revision: %w", err)
 	}
@@ -606,6 +722,8 @@ func (r *Runner) Rollback(ctx context.Context, project, revision string) error {
 	}
 	return r.wait(ctx, project, revision)
 }
+
+// Endpoint returns the public URL for the project.
 func (r *Runner) Endpoint(_ context.Context, project string) (string, error) {
 	host, err := routing.Hostname(project, r.cfg.BaseDomain)
 	if err != nil {

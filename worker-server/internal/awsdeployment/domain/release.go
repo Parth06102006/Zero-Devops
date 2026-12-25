@@ -1,5 +1,6 @@
 package domain
 
+// ReleaseStatus describes the persisted outcome of a deployment attempt.
 type ReleaseStatus string
 
 // Type to check the status of the deployment
@@ -19,10 +20,10 @@ type Release struct {
 	OutputURL           string
 	ErrorMessage        string
 	Type                DeployType // static or dynamic mentioned in domain/request.go
-	Digest              string     //dynamic
+	Digest              string     // dynamic
 	Revision            string     // dynamic : revision this deploy created
 	PreviousRevision    string     // dynamic : rollback target , "" on the first deploy
-	S3Prefix            string     //static
+	S3Prefix            string     // static
 	ArtifactKey         string     // static: retained source for this release
 	PreviousArtifactKey string     // static: exact rollback source
 	Status              ReleaseStatus

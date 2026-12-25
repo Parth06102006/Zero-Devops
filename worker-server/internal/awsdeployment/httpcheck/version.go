@@ -58,16 +58,16 @@ func NewStatic(client *http.Client, timeout time.Duration) (*Checker, error) {
 // fragment are accepted. Non-200 responses, redirects, oversized responses and
 // malformed versions fail closed and cause the orchestrator to roll back.
 func (c *Checker) Version(ctx context.Context, base string) (string, error) {
-	u, err := url.Parse(base)
-	if err != nil || u == nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.Hostname() == "" || u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.Opaque != "" {
-		return "", errors.New("httpcheck: invalid service base URL")
+	u, err := parseServiceURL(base)
+	if err != nil {
+		return "", err
 	}
 	u.Path = "/version"
 	if c.static {
 		u.Path = "/version.json"
 	}
 	u.RawPath = ""
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), http.NoBody)
 	if err != nil {
 		return "", fmt.Errorf("httpcheck: create version request: %w", err)
 	}
@@ -77,7 +77,7 @@ func (c *Checker) Version(ctx context.Context, base string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("httpcheck: fetch version: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		return "", fmt.Errorf("httpcheck: unexpected version response status %d", resp.StatusCode)
 	}
@@ -101,6 +101,15 @@ func (c *Checker) Version(ctx context.Context, base string) (string, error) {
 		return "", errors.New("httpcheck: version must be a positive decimal build number")
 	}
 	return version, nil
+}
+
+func parseServiceURL(base string) (*url.URL, error) {
+	u, err := url.Parse(base)
+	if err != nil || u == nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.Hostname() == "" || u.User != nil || (u.Path != "" &&
+		u.Path != "/") || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.Opaque != "" {
+		return nil, errors.New("httpcheck: invalid service base URL")
+	}
+	return u, nil
 }
 
 var _ domain.VersionChecker = (*Checker)(nil)

@@ -82,7 +82,7 @@ func ValidateHostNamespace(baseDomain string) error {
 		return fmt.Errorf("%w: %q needs at least two labels", ErrInvalidHostNamespace, baseDomain)
 	}
 	for _, label := range labels {
-		if len(label) == 0 || len(label) > maxDNSLabelLength || !labelRe.MatchString(label) {
+		if label == "" || len(label) > maxDNSLabelLength || !labelRe.MatchString(label) {
 			return fmt.Errorf("%w: %q has an invalid label %q", ErrInvalidHostNamespace, baseDomain, label)
 		}
 	}
@@ -99,7 +99,7 @@ func ValidateHostname(host string) error {
 		return fmt.Errorf("%w: %q needs at least two labels", ErrInvalidHostname, host)
 	}
 	for _, label := range labels {
-		if len(label) == 0 || len(label) > maxDNSLabelLength || !labelRe.MatchString(label) {
+		if label == "" || len(label) > maxDNSLabelLength || !labelRe.MatchString(label) {
 			return fmt.Errorf("%w: %q has an invalid label %q", ErrInvalidHostname, host, label)
 		}
 	}

@@ -14,6 +14,8 @@ import (
 	"go.uber.org/zap"
 )
 
+const deploymentStatusSuccess = "success"
+
 const deploymentTimeout = 30 * time.Minute
 
 func (w *workerUsecase) runDeploymentConsumer(deliveries <-chan amqp.Delivery, baseLogger *zap.Logger) {
@@ -86,7 +88,7 @@ func (w *workerUsecase) runDeploymentConsumer(deliveries <-chan amqp.Delivery, b
 func terminalStatus(release awsdomain.Release, deployErr error) string {
 	switch release.Status {
 	case awsdomain.StatusLive:
-		return "success"
+		return deploymentStatusSuccess
 	case awsdomain.StatusRolledback:
 		return "rolled_back"
 	case awsdomain.StatusPending:

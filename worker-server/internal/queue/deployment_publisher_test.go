@@ -19,7 +19,7 @@ type fakeConfirmChannel struct {
 	mandatory bool
 }
 
-func (f *fakeConfirmChannel) PublishWithContext(_ context.Context, _ string, queue string, mandatory, _ bool, publication amqp.Publishing) error {
+func (f *fakeConfirmChannel) PublishWithContext(_ context.Context, _, queue string, mandatory, _ bool, publication amqp.Publishing) error {
 	f.queue, f.pub, f.mandatory = queue, publication, mandatory
 	return f.err
 }

@@ -732,8 +732,9 @@ func statusIdentityMatches(params domain.ApplyStatusParams, deployment domain.De
 	if params.ProjectKey == "" && params.BuildNumber == 0 && params.Generation == 0 {
 		return true
 	}
+	projectKey := strings.ToLower(deployment.ProjectID)
 	return params.ProjectKey != "" && params.BuildNumber > 0 && params.Generation > 0 &&
-		params.ProjectKey == strings.ToLower(deployment.ProjectID) && params.BuildNumber == deployment.BuildNumber &&
+		params.ProjectKey == projectKey && params.BuildNumber == deployment.BuildNumber &&
 		params.Generation == deployment.DesiredRevisionGeneration
 }
 

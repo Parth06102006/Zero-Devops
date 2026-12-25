@@ -15,7 +15,8 @@ func ValidateEmulatorEndpoint(raw string) error {
 		return nil
 	}
 	parsed, err := url.Parse(raw)
-	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" || parsed.User != nil || (parsed.Path != "" && parsed.Path != "/") || parsed.RawQuery != "" || parsed.Fragment != "" {
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" || parsed.User != nil || (parsed.Path != "" &&
+		parsed.Path != "/") || parsed.RawQuery != "" || parsed.Fragment != "" {
 		return errors.New("AWS_ENDPOINT_URL must be a LocalStack or loopback HTTP(S) origin")
 	}
 	host := strings.TrimSuffix(strings.ToLower(parsed.Hostname()), ".")
