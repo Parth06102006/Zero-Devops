@@ -56,6 +56,9 @@ type deploymentUsecase struct {
 // ApplyStatusUpdate.
 type deploymentStatusUpdate struct {
 	DeploymentID string `json:"deployment_id"`
+	ProjectKey   string `json:"project_key"`
+	BuildNumber  int64  `json:"build_number"`
+	Generation   int64  `json:"generation"`
 	Status       string `json:"status"`
 	OutputURL    string `json:"output_url"`
 	ErrorMessage string `json:"error_message"`
@@ -258,11 +261,7 @@ func (d *deploymentUsecase) consumeStatusUpdate(ctx context.Context) error {
 func (d *deploymentUsecase) handleStatusMessage(ctx context.Context, ack statusAcknowledger, body []byte) {
 	log := zap.L()
 
-	var update deploymentStatusUpdate
-	err := json.Unmarshal(body, &update)
-	if err == nil && (update.DeploymentID == "" || !isValidWorkerStatus(domain.DeploymentStatus(update.Status))) {
-		err = fmt.Errorf("invalid deployment_id %q or status %q", update.DeploymentID, update.Status)
-	}
+	update, err := decodeDeploymentStatus(body)
 	if err != nil {
 		log.Warn("dead-lettering malformed deploy.status message (poison)", zap.Error(err))
 		if nackErr := ack.Nack(false, false); nackErr != nil {
@@ -273,6 +272,9 @@ func (d *deploymentUsecase) handleStatusMessage(ctx context.Context, ack statusA
 
 	params := domain.ApplyStatusParams{
 		DeploymentID: update.DeploymentID,
+		ProjectKey:   update.ProjectKey,
+		BuildNumber:  update.BuildNumber,
+		Generation:   update.Generation,
 		Status:       domain.DeploymentStatus(update.Status),
 		OutputURL:    update.OutputURL,
 		ErrorMessage: update.ErrorMessage,
@@ -337,6 +339,20 @@ func (d *deploymentUsecase) handleStatusMessage(ctx context.Context, ack statusA
 	}
 }
 
+func decodeDeploymentStatus(body []byte) (deploymentStatusUpdate, error) {
+	var update deploymentStatusUpdate
+	if err := json.Unmarshal(body, &update); err != nil {
+		return update, err
+	}
+
+	metadataPresent := update.ProjectKey != "" || update.BuildNumber != 0 || update.Generation != 0
+	metadataInvalid := metadataPresent && (update.ProjectKey == "" || update.BuildNumber < 1 || update.Generation < 1)
+	if update.DeploymentID == "" || !isValidWorkerStatus(domain.DeploymentStatus(update.Status)) || metadataInvalid {
+		return update, fmt.Errorf("invalid deployment identity metadata or status for %q", update.DeploymentID)
+	}
+	return update, nil
+}
+
 // isValidWorkerStatus reports whether the status string is one the worker may
 // report on deploy.status.
 func isValidWorkerStatus(status domain.DeploymentStatus) bool {
@@ -345,7 +361,9 @@ func isValidWorkerStatus(status domain.DeploymentStatus) bool {
 		domain.DeploymentStatusBuilding,
 		domain.DeploymentStatusSuccess,
 		domain.DeploymentStatusFailed,
-		domain.DeploymentStatusCanceled:
+		domain.DeploymentStatusCanceled,
+		domain.DeploymentStatusDeploying,
+		domain.DeploymentStatusRolledBack:
 		return true
 	default:
 		return false
@@ -436,40 +454,36 @@ func (d *deploymentUsecase) CreateProjectBuild(ctx context.Context, userID strin
 
 	now := time.Now()
 	deployment := &domain.Deployment{
-		UserID:                    userID,
-		RepoID:                    project.GitHubRepositoryID,
-		CloneURL:                  cloneURL,
-		Status:                    domain.DeploymentStatusPending,
-		ProjectID:                 project.ID,
-		GithubInstallationID:      installation.ID,
-		CommitSHA:                 commitSHA,
-		RequestedRef:              shaOrRef,
-		Trigger:                   contract.TriggerManual,
-		DesiredRevisionGeneration: project.DesiredRevisionGeneration,
-		ConfigurationSnapshot:     config,
-		ConfigurationVersion:      project.ConfigurationVersion,
-		CommandPolicyVersion:      project.CommandPolicyVersion,
-		CommandScanResult:         project.CommandScanResult,
-		ManualIdempotencyKey:      idempotencyKey.String(),
-		CreatedAt:                 now,
-		UpdatedAt:                 now,
+		UserID:                userID,
+		RepoID:                project.GitHubRepositoryID,
+		CloneURL:              cloneURL,
+		Status:                domain.DeploymentStatusPending,
+		ProjectID:             project.ID,
+		GithubInstallationID:  installation.ID,
+		CommitSHA:             commitSHA,
+		RequestedRef:          shaOrRef,
+		Trigger:               contract.TriggerManual,
+		ConfigurationSnapshot: config,
+		ConfigurationVersion:  project.ConfigurationVersion,
+		CommandPolicyVersion:  project.CommandPolicyVersion,
+		CommandScanResult:     project.CommandScanResult,
+		ManualIdempotencyKey:  idempotencyKey.String(),
+		CreatedAt:             now,
+		UpdatedAt:             now,
 	}
 	correlationID := strings.TrimSpace(params.CorrelationID)
 	if correlationID == "" {
 		correlationID = uuid.NewString()
 	}
 
-	// Transactional outbox (Task 5, plan-server-12-08.md): the deployments row
-	// and its deploy.jobs V1 outbox event are committed in one transaction by
-	// StoreProjectBuildWithOutbox. The outbox dispatcher is the only deploy.jobs
-	// producer; there is no synchronous publish here, so a crash after the DB
-	// commit can no longer lose an accepted build.
+	// The repository atomically advances generation/build number and commits the
+	// deployment with its deploy.jobs V3 outbox event; the dispatcher is the only
+	// producer, so a crash after commit cannot lose an accepted build.
 	deployment, err = d.deploymentRepo.StoreProjectBuildWithOutbox(ctx, domain.StoreProjectBuildWithOutboxParams{
-		Deployment:                deployment,
-		EventID:                   uuid.NewString(),
-		InstallationID:            installation.InstallationID,
-		CorrelationID:             correlationID,
-		DesiredRevisionGeneration: project.DesiredRevisionGeneration,
+		Deployment:     deployment,
+		EventID:        uuid.NewString(),
+		InstallationID: installation.InstallationID,
+		CorrelationID:  correlationID,
 	})
 	if err != nil {
 		if errors.Is(err, domain.ErrConflict) {

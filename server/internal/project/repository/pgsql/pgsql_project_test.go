@@ -64,9 +64,7 @@ func seedProjectParents(t *testing.T, db *sql.DB) (userID, installationUUID uuid
 
 func TestPgSQLProjectRepository_StoreGetAndDuplicateConflict(t *testing.T) {
 	db := newTestProjectDB(t)
-	defer func() {
-		_ = db.Close()
-	}()
+	t.Cleanup(func() { _ = db.Close() })
 
 	userID, installationUUID, _ := seedProjectParents(t, db)
 	repo := NewPgSQLProjectRepository(db)

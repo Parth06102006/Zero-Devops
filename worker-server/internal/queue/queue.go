@@ -2,8 +2,12 @@
 package queue
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"time"
 
+	"Zero_Devops/worker_server/internal/deploymentqueue"
 	"Zero_Devops/worker_server/internal/deployments/contract"
 	"Zero_Devops/worker_server/internal/domain"
 
@@ -11,9 +15,20 @@ import (
 	"go.uber.org/zap"
 )
 
+const brokerConfirmTimeout = 10 * time.Second
+
+const deadLetterExchangeArgument = "x-dead-letter-exchange"
+
+const deadLetterRoutingKeyArgument = "x-dead-letter-routing-key"
+
+const deploymentDeadLetterExchange = "deploy.dlx"
+
 type queueUsecase struct {
-	queueClient *domain.RabbitMQ
-	logger      *zap.Logger
+	queueClient        *domain.RabbitMQ
+	logger             *zap.Logger
+	publisherChannel   *amqp.Channel
+	deploymentConsumer *amqp.Channel
+	deploymentPub      *deploymentConfirmer
 }
 
 // NewQueueUsecase creates a new QueueUsecase with the given logger, connection, and channel.
@@ -36,11 +51,21 @@ func (r *queueUsecase) failOnError(err error, msg string) {
 // Close closes the RabbitMQ connection and channel.
 func (r *queueUsecase) Close() {
 	queueClient := r.queueClient
-	if cerr := queueClient.Conn.Close(); cerr != nil {
-		r.logger.Error("failed to close rabbitmq connection", zap.Error(cerr))
+	if r.publisherChannel != nil {
+		if cerr := r.publisherChannel.Close(); cerr != nil {
+			r.logger.Error("failed to close deployment publisher channel", zap.Error(cerr))
+		}
+	}
+	if r.deploymentConsumer != nil {
+		if cerr := r.deploymentConsumer.Close(); cerr != nil {
+			r.logger.Error("failed to close deployment consumer channel", zap.Error(cerr))
+		}
 	}
 	if cerr := queueClient.Channel.Close(); cerr != nil {
 		r.logger.Error("failed to close rabbitmq channel", zap.Error(cerr))
+	}
+	if cerr := queueClient.Conn.Close(); cerr != nil {
+		r.logger.Error("failed to close rabbitmq connection", zap.Error(cerr))
 	}
 }
 
@@ -88,7 +113,7 @@ func (r *queueUsecase) ensureQueueWithDLQ(name, dlqName, _ string, args amqp.Tab
 		return err
 	}
 
-	if err := r.queueClient.Channel.QueueBind(dlqName, dlqName, "deploy.dlx", false, nil); err != nil {
+	if err := r.queueClient.Channel.QueueBind(dlqName, dlqName, deploymentDeadLetterExchange, false, nil); err != nil {
 		return err
 	}
 
@@ -96,14 +121,14 @@ func (r *queueUsecase) ensureQueueWithDLQ(name, dlqName, _ string, args amqp.Tab
 }
 
 func (r *queueUsecase) SetUpQueues() error {
-	if err := r.ensureExchange("deploy.dlx", "direct"); err != nil {
+	if err := r.ensureExchange(deploymentDeadLetterExchange, "direct"); err != nil {
 		r.failOnError(err, "Failed to create the Exchange")
 		return err
 	}
 
 	argsJobs := amqp.Table{
-		"x-dead-letter-exchange":    "deploy.dlx",
-		"x-dead-letter-routing-key": "deploy.jobs.dlq",
+		deadLetterExchangeArgument:   deploymentDeadLetterExchange,
+		deadLetterRoutingKeyArgument: "deploy.jobs.dlq",
 	}
 	if err := r.ensureQueueWithDLQ("deploy.jobs", "deploy.jobs.dlq", "deploy.jobs.dlq", argsJobs); err != nil {
 		r.failOnError(err, "Failed to set up job queue")
@@ -111,15 +136,24 @@ func (r *queueUsecase) SetUpQueues() error {
 	}
 
 	argsStatus := amqp.Table{
-		"x-dead-letter-exchange":    "deploy.dlx",
-		"x-dead-letter-routing-key": "deploy.status.dlq",
+		deadLetterExchangeArgument:   deploymentDeadLetterExchange,
+		deadLetterRoutingKeyArgument: "deploy.status.dlq",
 	}
 	if err := r.ensureQueueWithDLQ("deploy.status", "deploy.status.dlq", "deploy.status.dlq", argsStatus); err != nil {
 		r.failOnError(err, "Failed to set up status queue")
 		return err
 	}
 
-	return nil
+	argsDeploymentRequests := amqp.Table{
+		deadLetterExchangeArgument:   deploymentDeadLetterExchange,
+		deadLetterRoutingKeyArgument: deploymentRequestDLQ,
+	}
+	if err := r.ensureQueueWithDLQ(deploymentRequestQueue, deploymentRequestDLQ, deploymentRequestDLQ, argsDeploymentRequests); err != nil {
+		r.failOnError(err, "Failed to set up deployment request queue")
+		return err
+	}
+
+	return r.setupDeploymentPublisher()
 }
 
 // PublishJob publishes a deploy job to the queue.
@@ -162,6 +196,66 @@ func (r *queueUsecase) PublishBuildRequestV2(request contract.BuildRequestV2) er
 	return r.queueClient.Channel.Publish("", "deploy.jobs", false, false, publishing)
 }
 
+// PublishBuildRequestV3 preserves deployment metadata across worker retries.
+func (r *queueUsecase) PublishBuildRequestV3(request contract.BuildRequestV3) error {
+	publishing, err := contract.PublishingV3(request)
+	if err != nil {
+		return err
+	}
+	return r.queueClient.Channel.Publish("", "deploy.jobs", false, false, publishing)
+}
+
+func (r *queueUsecase) setupDeploymentPublisher() error {
+	if r.deploymentPub != nil {
+		return nil
+	}
+	channel, err := r.queueClient.Conn.Channel()
+	if err != nil {
+		return err
+	}
+	if err := channel.Confirm(false); err != nil {
+		_ = channel.Close()
+		return err
+	}
+	r.publisherChannel = channel
+	r.deploymentPub = &deploymentConfirmer{
+		channel:  channel,
+		confirms: channel.NotifyPublish(make(chan amqp.Confirmation, 1)),
+		returns:  channel.NotifyReturn(make(chan amqp.Return, 1)),
+	}
+	return nil
+}
+
+// ConsumeDeploymentRequests creates a channel isolated from the build consumer.
+func (r *queueUsecase) ConsumeDeploymentRequests(prefetch int) (*amqp.Channel, <-chan amqp.Delivery, error) {
+	if prefetch < 1 || prefetch > 20 || r.deploymentConsumer != nil {
+		return nil, nil, errors.New("invalid deployment consumer prefetch or consumer already open")
+	}
+	channel, err := r.queueClient.Conn.Channel()
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := channel.Qos(prefetch, 0, false); err != nil {
+		_ = channel.Close()
+		return nil, nil, err
+	}
+	deliveries, err := channel.Consume(deploymentRequestQueue, "", false, false, false, false, nil)
+	if err != nil {
+		_ = channel.Close()
+		return nil, nil, err
+	}
+	r.deploymentConsumer = channel
+	return channel, deliveries, nil
+}
+
+// PublishDeploymentRequest waits for a RabbitMQ publisher confirm before returning.
+func (r *queueUsecase) PublishDeploymentRequest(ctx context.Context, request deploymentqueue.RequestV1) error {
+	if r.deploymentPub == nil {
+		return errors.New("deployment request publisher is not initialized; call SetUpQueues first")
+	}
+	return r.deploymentPub.Publish(ctx, request)
+}
+
 // PublishStatusUpdate publishes a deployment status message to the queue.
 func (r *queueUsecase) PublishStatusUpdate(status domain.DeployStatusMessage) error {
 	body, err := json.Marshal(status)
@@ -171,15 +265,12 @@ func (r *queueUsecase) PublishStatusUpdate(status domain.DeployStatusMessage) er
 		return err
 	}
 
-	return r.queueClient.Channel.Publish(
-		"",
-		"deploy.status",
-		false,
-		false,
-		amqp.Publishing{
-			ContentType:  "application/json",
-			DeliveryMode: amqp.Persistent,
-			Body:         body,
-		},
-	)
+	if r.deploymentPub == nil {
+		return errors.New("status publisher is not initialized; call SetUpQueues first")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), brokerConfirmTimeout)
+	defer cancel()
+	return r.deploymentPub.PublishMessage(ctx, "deploy.status", amqp.Publishing{
+		ContentType: "application/json", DeliveryMode: amqp.Persistent, Body: body,
+	})
 }

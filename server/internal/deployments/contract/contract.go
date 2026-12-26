@@ -9,16 +9,21 @@
 package contract
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"regexp"
 
 	amqp "github.com/rabbitmq/amqp091-go"
 )
 
 // VersionV1 is the deploy.jobs message contract version implemented here.
-const VersionV1 = 1
+const (
+	VersionV1 = 1
+	VersionV3 = 3
+)
 
 // HeaderVersion is the AMQP header key that carries the contract version. It is
 // an advisory routing aid; the body "version" field is authoritative.
@@ -27,13 +32,18 @@ const HeaderVersion = "x-contract-version"
 // ContentTypeJSON is the AMQP Content-Type for deploy.jobs message bodies.
 const ContentTypeJSON = "application/json"
 
+const contentEncodingUTF8 = "utf-8"
+
 // Trigger values for a build request.
 const (
 	TriggerManual      = "manual"
 	TriggerWebhookPush = "webhook_push"
 )
 
-var commitSHAPattern = regexp.MustCompile(`^[0-9a-f]{40}$`)
+var (
+	commitSHAPattern  = regexp.MustCompile(`^[0-9a-f]{40}$`)
+	projectKeyPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,37}[a-z0-9]$`)
+)
 
 // BuildRequestV1 is an immutable deploy.jobs job. Every field is supplied by
 // the server at publish time; CommitSHA is mandatory and authoritative — the
@@ -53,6 +63,40 @@ type BuildRequestV1 struct {
 	RetryCount     int           `json:"retry_count"`
 	CorrelationID  string        `json:"correlation_id"`
 	Configuration  Configuration `json:"configuration"`
+}
+
+// BuildRequestV3 adds the deployment metadata needed after the build without
+// changing the immutable V1/V2 wire contracts.
+type BuildRequestV3 struct {
+	BuildRequestV1
+	Dockerfile    *bool  `json:"dockerfile"`
+	BuildNumber   int64  `json:"build_number"`
+	AWSProjectKey string `json:"aws_project_key"`
+}
+
+// Validate enforces the V3 build and deployment metadata contract.
+func (b BuildRequestV3) Validate() error {
+	if b.Version != VersionV3 {
+		return fmt.Errorf("unsupported deploy.jobs version %d (want %d)", b.Version, VersionV3)
+	}
+	if b.Dockerfile == nil {
+		return errors.New("dockerfile is required for V3")
+	}
+	base := b.BuildRequestV1
+	base.Version = VersionV1
+	if err := base.Validate(); err != nil {
+		return err
+	}
+	if b.BuildNumber < 1 {
+		return errors.New("build_number must be >= 1")
+	}
+	if b.Generation < 1 {
+		return errors.New("generation must be >= 1 for V3")
+	}
+	if !projectKeyPattern.MatchString(b.AWSProjectKey) {
+		return errors.New("aws_project_key must be a lowercase DNS label of 2-39 characters")
+	}
+	return nil
 }
 
 // Configuration is the approved, policy-validated build configuration snapshot.
@@ -119,6 +163,23 @@ func DecodeV1(body []byte) (BuildRequestV1, error) {
 	return req, nil
 }
 
+// DecodeV3 strictly decodes and validates the V3 wire contract.
+func DecodeV3(body []byte) (BuildRequestV3, error) {
+	var req BuildRequestV3
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&req); err != nil {
+		return BuildRequestV3{}, fmt.Errorf("decode deploy.jobs V3 body: %w", err)
+	}
+	if err := decoder.Decode(new(json.RawMessage)); !errors.Is(err, io.EOF) {
+		return BuildRequestV3{}, errors.New("unexpected data after deploy.jobs V3 body")
+	}
+	if err := req.Validate(); err != nil {
+		return BuildRequestV3{}, err
+	}
+	return req, nil
+}
+
 // ValidateMetadata checks the AMQP envelope against the body. The body is
 // authoritative; envelope mismatches are treated as contract violations.
 func ValidateMetadata(req BuildRequestV1, contentType, messageID, correlationID string, headers amqp.Table) error {
@@ -156,7 +217,7 @@ func Publishing(req BuildRequestV1) (amqp.Publishing, error) {
 	}
 	return amqp.Publishing{
 		ContentType:     ContentTypeJSON,
-		ContentEncoding: "utf-8",
+		ContentEncoding: contentEncodingUTF8,
 		DeliveryMode:    amqp.Persistent,
 		MessageId:       req.EventID,
 		CorrelationId:   req.CorrelationID,

@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://zerodevops.dev/schemas/deploy-jobs-v3.schema.json",
+  "title": "DeployJobsV3",
+  "description": "Strict V3 build request adds immutable build number and AWS project key to V2 without modifying earlier contracts.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "event_id", "deployment_id", "project_id", "installation_id", "repository_id", "clone_url", "commit_sha", "trigger", "generation", "retry_count", "correlation_id", "configuration", "dockerfile", "build_number", "aws_project_key"],
+  "properties": {
+    "version": {"type": "integer", "const": 3},
+    "event_id": {"type": "string", "minLength": 1},
+    "deployment_id": {"type": "string", "minLength": 1},
+    "project_id": {"type": "string", "minLength": 1},
+    "installation_id": {"type": "integer", "minimum": 1},
+    "repository_id": {"type": "integer", "minimum": 1},
+    "clone_url": {"type": "string", "pattern": "^https://github\\.com/.+"},
+    "commit_sha": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
+    "requested_ref": {"type": ["string", "null"]},
+    "trigger": {"type": "string", "enum": ["manual", "webhook_push"]},
+    "generation": {"type": "integer", "minimum": 1},
+    "retry_count": {"type": "integer", "minimum": 0},
+    "correlation_id": {"type": "string", "minLength": 1},
+    "configuration": {"type": "object", "additionalProperties": false, "required": ["executable", "args", "working_dir", "scanner_policy_version"], "properties": {"executable": {"type": "string", "minLength": 1}, "args": {"type": "array", "items": {"type": "string"}}, "working_dir": {"type": "string", "minLength": 1}, "scanner_policy_version": {"type": "string", "minLength": 1}}},
+    "dockerfile": {"type": "boolean", "description": "True selects a tracked regular Dockerfile and selects dynamic container publishing."},
+    "build_number": {"type": "integer", "minimum": 1},
+    "aws_project_key": {"type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,37}[a-z0-9]$"}
+  }
+}

@@ -17,7 +17,7 @@ var nestBuilder = &Builder{Name: frameworkNestJS, Template: "dynamic/Dockerfile.
 //nolint:gocyclo // Entry point resolution validates several independent Nest configuration sources.
 //nolint:gocritic // Return values are explicit to keep this helper easy to call.
 func nestEntrypoint(app string) (string, string, error) {
-	out := "dist"
+	out := outputDirDist
 	root := ""
 	//nolint:gosec // tsconfig.json is a fixed filename under the selected application path.
 	if data, err := os.ReadFile(filepath.Join(app, "tsconfig.json")); err == nil {

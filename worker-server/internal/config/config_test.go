@@ -23,7 +23,7 @@ func TestLoadConfigReadsDotEnvFile(t *testing.T) {
 	defer viper.Reset()
 
 	tempDir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(tempDir, ".env"), []byte("DATABASE_HOST=localhost\nCLOUDFLARE_BUCKET_NAME=test-bucket\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(tempDir, ".env"), []byte("DATABASE_HOST=localhost\nAWS_ARTIFACT_BUCKET=test-bucket\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Chdir(tempDir); err != nil {
@@ -35,8 +35,8 @@ func TestLoadConfigReadsDotEnvFile(t *testing.T) {
 	if got := viper.GetString("DATABASE_HOST"); got != "localhost" {
 		t.Fatalf("DATABASE_HOST = %q, want %q", got, "localhost")
 	}
-	if got := viper.GetString("CLOUDFLARE_BUCKET_NAME"); got != "test-bucket" {
-		t.Fatalf("CLOUDFLARE_BUCKET_NAME = %q, want %q", got, "test-bucket")
+	if got := viper.GetString("AWS_ARTIFACT_BUCKET"); got != "test-bucket" {
+		t.Fatalf("AWS_ARTIFACT_BUCKET = %q, want %q", got, "test-bucket")
 	}
 }
 

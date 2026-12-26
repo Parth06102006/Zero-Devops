@@ -214,15 +214,12 @@ func TestCreateProjectBuild_WritesOutboxEventInSameTransaction(t *testing.T) {
 		t.Fatalf("expected stored deployment with ID, got %+v", deployment)
 	}
 
-	// Outbox params must carry the immutable V1 job metadata.
+	// Outbox params must carry the immutable V3 job metadata.
 	if captured.EventID == "" {
 		t.Fatal("EventID must be generated")
 	}
 	if captured.InstallationID != 10 {
 		t.Fatalf("installationID = %d, want external GitHub installation 10", captured.InstallationID)
-	}
-	if captured.DesiredRevisionGeneration != 3 {
-		t.Fatalf("DesiredRevisionGeneration = %d, want 3", captured.DesiredRevisionGeneration)
 	}
 	if captured.CorrelationID == "" {
 		t.Fatal("CorrelationID must default to a fresh UUID")

@@ -23,6 +23,7 @@ import (
 const (
 	VersionV1 = 1
 	VersionV2 = 2
+	VersionV3 = 3
 )
 
 // HeaderVersion is the AMQP header key that carries the contract version. It is

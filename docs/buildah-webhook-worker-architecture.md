@@ -1,5 +1,7 @@
 # Buildah Worker, GitHub Webhooks, and Repository Sync Plan
 
+> Historical design note: registry, publication, and deployment references below predate the AWS build/deploy implementation. For current behavior and rollout requirements, see [`worker-server/docs/aws-deployment.md`](../worker-server/docs/aws-deployment.md) and [`architecture.md`](architecture.md).
+
 ## Recommendation
 
 Replace the worker's Docker build execution with a Buildah-backed build adapter, but do not make Buildah responsible for orchestration, repository synchronization, or webhook delivery. Keep those responsibilities behind interfaces so the build executor and eventual registry can be replaced later.
