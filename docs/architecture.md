@@ -325,7 +325,7 @@ sequenceDiagram
 - **Worker retry policy**: failure path re-publishes a new job copy and acks the original — a crash between the two yields duplicate concurrent builds. Needs single requeue/DLQ semantics.
 - **Build command propagation**: `working_dir` selects the app, but the worker does not run the job's approved executable/args as custom build commands.
 - **Builder isolation**: Buildah is not a sandbox for hostile inputs. See the [planned isolation boundary](buildah-webhook-worker-architecture.md#buildah-in-worker-server).
-- **Production AWS acceptance pending**: this branch configures AWS adapters but does not provision account resources or IAM. LocalStack integration covers S3/DynamoDB only; ECR, CloudFront, ALB, and ECS use fakes because LocalStack Community does not implement them.
+- **Production AWS acceptance pending**: this branch configures AWS adapters but does not provision account resources or IAM.
 - **Worker migrations/outbox**: the additive worker migration and byte-exact durable outbox were exercised against PostgreSQL 16; server build/status suites use the repository's existing tests.
 - **Real RabbitMQ failure-recovery tests pending**: commit-then-publish-failure, crash-before-ack, confirm/return/NACK, duplicate status delivery, and poison-to-DLQ still need a live broker integration suite.
 - **Client UI (Task 3)**: landing page, app shell, auth guard/session exist; repository picker, project form, manual-build form, and build views are not yet built. API surface above is complete and contract-stable enough to build against.

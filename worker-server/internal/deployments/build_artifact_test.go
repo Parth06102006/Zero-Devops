@@ -14,6 +14,7 @@ func TestBuildArtifactTypeKeepsStaticRecipesSeparateFromDockerfiles(t *testing.T
 		want       domain.BuildArtifactType
 	}{
 		{"static recipe", &Builder{Name: "vite", DefaultOutputDir: "dist"}, false, domain.BuildArtifactStatic},
+		{"plain HTML", htmlBuilder, false, domain.BuildArtifactStatic},
 		{"explicit Dockerfile is a container", &Builder{Name: builderDocker}, true, domain.BuildArtifactDynamic},
 		{"server recipe", &Builder{Name: "nextjs"}, false, domain.BuildArtifactDynamic},
 		{"Dockerfile overrides inferred static output", &Builder{Name: "vite", DefaultOutputDir: "dist"}, true, domain.BuildArtifactDynamic},

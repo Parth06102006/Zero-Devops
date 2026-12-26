@@ -17,6 +17,7 @@ const (
 )
 
 type confirmChannel interface {
+	GetNextPublishSeqNo() uint64
 	PublishWithContext(context.Context, string, string, bool, bool, amqp.Publishing) error
 }
 
@@ -25,6 +26,7 @@ type deploymentConfirmer struct {
 	confirms <-chan amqp.Confirmation
 	returns  <-chan amqp.Return
 	mu       sync.Mutex
+	pending  uint64
 }
 
 func (p *deploymentConfirmer) Publish(ctx context.Context, request deploymentqueue.RequestV1) error {
@@ -41,30 +43,34 @@ func (p *deploymentConfirmer) PublishMessage(ctx context.Context, queue string, 
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	// A timed-out publish can still produce a mandatory return and a confirm.
+	// Settle it before sending anything else on this channel.
+	if p.pending != 0 {
+		err := p.waitForConfirm(ctx)
+		if p.pending != 0 {
+			return fmt.Errorf("settle previous deployment publish: %w", err)
+		}
+	}
+	tag := p.channel.GetNextPublishSeqNo()
 	if err := p.channel.PublishWithContext(ctx, "", queue, true, false, publication); err != nil {
 		return fmt.Errorf("publish deployment request: %w", err)
 	}
+	p.pending = tag
+	return p.waitForConfirm(ctx)
+}
+
+func (p *deploymentConfirmer) waitForConfirm(ctx context.Context) error {
 	select {
-	case returned, ok := <-p.returns:
-		if !ok {
-			return errors.New("deployment request return channel closed")
-		}
-		select {
-		case _, ok := <-p.confirms:
-			if !ok {
-				return errors.New("deployment request publisher confirm channel closed")
-			}
-			return fmt.Errorf("deployment request was unroutable: %s", returned.ReplyText)
-		case <-ctx.Done():
-			return ctx.Err()
-		}
 	case confirmation, ok := <-p.confirms:
 		if !ok {
 			return errors.New("deployment request publisher confirm channel closed")
 		}
-		if !confirmation.Ack {
-			return errors.New("broker negatively acknowledged deployment request")
+		if confirmation.DeliveryTag != p.pending {
+			return fmt.Errorf("unexpected deployment confirmation tag %d, want %d", confirmation.DeliveryTag, p.pending)
 		}
+		p.pending = 0
+		// RabbitMQ sends a mandatory return before its confirmation. The
+		// buffered return is already available when the confirmation arrives.
 		select {
 		case returned, ok := <-p.returns:
 			if !ok {
@@ -72,8 +78,11 @@ func (p *deploymentConfirmer) PublishMessage(ctx context.Context, queue string, 
 			}
 			return fmt.Errorf("deployment request was unroutable: %s", returned.ReplyText)
 		default:
-			return nil
 		}
+		if !confirmation.Ack {
+			return errors.New("broker negatively acknowledged deployment request")
+		}
+		return nil
 	case <-ctx.Done():
 		return ctx.Err()
 	}

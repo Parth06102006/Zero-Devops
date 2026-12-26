@@ -185,11 +185,18 @@ func configureAWS(baseLogger *zap.Logger) (*artifacts.StaticPublisher, *artifact
 	}
 	imagePublisher := artifacts.NewImagePublisher(publisherRegistry, nil)
 	deploymentSDK := cfg
-	if awsEndpoint == "" {
-		deploymentSDK, err = awsdeployment.AssumeDeploymentRole(context.Background(), cfg, accountID, viper.GetString("AWS_DEPLOY_ROLE_ARN"))
-		if err != nil {
-			baseLogger.Fatal("failed to assume deployment role", zap.Error(err))
-		}
+	profile := strings.TrimSpace(viper.GetString("AWS_DEPLOY_PROFILE"))
+	role := viper.GetString("AWS_DEPLOY_ROLE_ARN")
+	switch {
+	case awsEndpoint != "" && profile != "":
+		baseLogger.Fatal("AWS_DEPLOY_PROFILE requires real AWS endpoints")
+	case profile != "":
+		deploymentSDK, err = awsdeployment.LoadDeploymentProfile(context.Background(), cfg, accountID, role, profile)
+	case awsEndpoint == "":
+		deploymentSDK, err = awsdeployment.AssumeDeploymentRole(context.Background(), cfg, accountID, role)
+	}
+	if err != nil {
+		baseLogger.Fatal("failed to establish deployment identity", zap.Error(err))
 	}
 	deploymentRegistry, err := ecr.New(context.Background(), ecrConfig, deploymentSDK)
 	if err != nil {

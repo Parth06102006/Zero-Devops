@@ -687,7 +687,7 @@ func retryAsDynamic(ctx context.Context, appDir, contextDir, pm string, job doma
 }
 
 func buildArtifactType(builder *Builder, dockerfile bool) domain.BuildArtifactType {
-	if builder != nil && builder.DefaultOutputDir != "" && !dockerfile {
+	if !dockerfile && builder != nil && (builder == htmlBuilder || builder.DefaultOutputDir != "") {
 		return domain.BuildArtifactStatic
 	}
 	return domain.BuildArtifactDynamic
@@ -751,10 +751,17 @@ func ProcessDeployment(
 		isStatic = false
 	}
 
-	return publishBuildArtifact(ctx, repo, job, imageTag, isStatic, staticPublisher, imagePublisher)
+	var staticRoot string
+	if isStatic {
+		staticRoot, err = staticImageRoot(appDir, builder)
+		if err != nil {
+			return nil, markFailed(ctx, repo, job, "resolve static image output: "+err.Error())
+		}
+	}
+	return publishBuildArtifact(ctx, repo, job, imageTag, staticRoot, staticPublisher, imagePublisher)
 }
 
-func publishBuildArtifact(ctx context.Context, repo domain.DeploymentRepository, job domain.DeployJob, imageTag string, isStatic bool,
+func publishBuildArtifact(ctx context.Context, repo domain.DeploymentRepository, job domain.DeployJob, imageTag, staticRoot string,
 	staticPublisher domain.StaticArtifactPublisher, imagePublisher domain.ImageArtifactPublisher,
 ) (*domain.BuildArtifact, error) {
 	var err error
@@ -762,14 +769,14 @@ func publishBuildArtifact(ctx context.Context, repo domain.DeploymentRepository,
 		Type: domain.BuildArtifactDynamic, BuildNumber: job.BuildNumber,
 		ProjectKey: job.AWSProjectKey, Generation: job.Generation,
 	}
-	if isStatic {
+	if staticRoot != "" {
 		tempDir, err := os.MkdirTemp("", "zd-static-site-")
 		if err != nil {
 			return nil, markFailed(ctx, repo, job, "create static export directory: "+err.Error())
 		}
 		defer func() { _ = os.RemoveAll(tempDir) }()
 		siteDir := filepath.Join(tempDir, "site")
-		if err := extractStaticSite(ctx, imageTag, siteDir); err != nil {
+		if err := extractStaticSite(ctx, imageTag, staticRoot, siteDir); err != nil {
 			return nil, markFailed(ctx, repo, job, "export static site from image: "+err.Error())
 		}
 		if staticPublisher == nil {

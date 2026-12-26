@@ -74,25 +74,6 @@ services:
       - buildah_storage:/var/lib/containers
     restart: unless-stopped
 
-  localstack:
-    image: localstack/localstack:4.3.0
-    profiles: [aws-emulator]
-    environment:
-      SERVICES: s3,dynamodb,sts,iam
-      AWS_DEFAULT_REGION: ${AWS_REGION:-us-east-1}
-      PERSISTENCE: "1"
-    ports:
-      - "${LOCALSTACK_PORT:-4566}:4566"
-    volumes:
-      - localstack_data:/var/lib/localstack
-      - /var/run/docker.sock:/var/run/docker.sock
-      - ./localstack/init/ready.d:/etc/localstack/init/ready.d:ro
-    healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:4566/_localstack/health"]
-      interval: 5s
-      timeout: 5s
-      retries: 20
-
   rabbitmq:
     image: rabbitmq:3-management-alpine
     container_name: zero_devops_rabbitmq
@@ -111,4 +92,3 @@ services:
 volumes:
   worker_pgdata:
   buildah_storage:
-  localstack_data:

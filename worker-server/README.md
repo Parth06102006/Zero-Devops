@@ -147,7 +147,7 @@ The template copies that exact binary rather than searching for an arbitrary
 executable. Paths and symlinks must remain within the checkout; Cargo path
 dependencies must fit inside the chosen context. Native options are repository
 data, not shell commands. Queue command propagation remains a separate concern.
-AWS deployment requires pre-provisioned account resources and per-project CloudFront bindings. Emulator mode supports adapter/unit testing and LocalStack S3/DynamoDB scaffolding; LocalStack does not emulate the complete CloudFront/ALB/ECS release path.
+AWS deployment requires pre-provisioned account resources and per-project CloudFront bindings.
 
 Framework selection checks owning frameworks before their supporting libraries:
 Astro plus Svelte is Astro; plain Svelte configuration does not imply SvelteKit;
@@ -197,7 +197,7 @@ authentication/ref errors fail immediately. Fetches remain shallow and pinned
 to the requested SHA; checkout verifies `HEAD` exactly and never substitutes a
 moving branch. Logs include phase timings without credentials.
 
-Copy `.env.example` → `.env` in `worker-server/`. The complete AWS configuration is in that file; its LocalStack values use dummy credentials and do not run the full CloudFront/ALB/ECS release path. Production setup: [AWS deployment guide](docs/aws-deployment.md).
+Copy `.env.example` to `.env` in `worker-server/` and fill in the real AWS settings. See the [AWS deployment guide](docs/aws-deployment.md).
 
 ```env
 DATABASE_HOST=localhost
@@ -207,10 +207,7 @@ DATABASE_PASS=
 DATABASE_NAME=
 RABBITMQ_CONNECTION_STRING=amqp://guest:guest@localhost:5672/
 AWS_REGION=us-east-1
-AWS_ENDPOINT_URL=http://localstack:4566
-AWS_ACCESS_KEY_ID=test
-AWS_SECRET_ACCESS_KEY=test
-AWS_ACCOUNT_ID=000000000000
+AWS_ACCOUNT_ID=
 AWS_ARTIFACT_BUCKET=zero-devops-artifacts
 AWS_SITE_BUCKET=zero-devops-sites
 AWS_DYNAMODB_TABLE=zero-devops-releases
@@ -244,7 +241,7 @@ make tests
 make lint
 ```
 
-Docker Compose services: `postgres` (worker DB) and `rabbitmq` (shared container name `zero_devops_rabbitmq` with the API server when both compose files are used carefully). An optional `localstack` profile seeds S3 buckets and a DynamoDB table for adapter tests: `docker compose --profile aws-emulator up localstack`.
+Docker Compose services: `postgres` (worker DB) and `rabbitmq` (shared container name `zero_devops_rabbitmq` with the API server when both compose files are used carefully).
 
 Binary output: `./tmp/worker-engine` (from `make build`).
 
@@ -261,6 +258,5 @@ go test ./internal/deployments/contract/... -v
 Current implementation limits:
 
 - **CloudFront, ALB, and ECS resources are not provisioned by this worker**; operations fail closed unless explicit trusted account resources and project bindings are configured.
-- **LocalStack is partial**: this Compose profile seeds S3 and DynamoDB for adapter/integration checks, but does not establish real CloudFront/ALB/ECS acceptance.
 - **Build isolation limits remain**: Buildah has a build timeout, but per-job CPU/memory/network isolation is not implemented here.
 - **Legacy V1/V2 compatibility is temporary**: stop legacy producers and drain their queues before rolling out V3 project metadata.

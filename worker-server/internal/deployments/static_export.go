@@ -14,6 +14,7 @@ import (
 )
 
 const (
+	htmlImageRoot         = "usr/share/nginx/html"
 	privateExportMode     = 0o700
 	privateExportFileMode = 0o600
 )
@@ -46,13 +47,28 @@ var (
 	safeImageTag       = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_./:-]{0,254}$`)
 )
 
-func extractStaticSite(ctx context.Context, imageTag, destination string) error {
-	return extractStaticSiteWithRunner(ctx, imageTag, destination, buildahCLI{})
+func staticImageRoot(app string, builder *Builder) (string, error) {
+	if builder == htmlBuilder {
+		return htmlImageRoot, nil
+	}
+	options, err := readBuildOptions(app)
+	if err != nil {
+		return "", err
+	}
+	output, err := recipeOutput(app, builder, options)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join("app", output), nil
 }
 
-func extractStaticSiteWithRunner(ctx context.Context, imageTag, destination string, runner buildahCommand) (retErr error) {
-	if runner == nil || !safeImageTag.MatchString(imageTag) {
-		return errors.New("static extraction requires a valid local image tag and Buildah runner")
+func extractStaticSite(ctx context.Context, imageTag, imageRoot, destination string) error {
+	return extractStaticSiteWithRunner(ctx, imageTag, imageRoot, destination, buildahCLI{})
+}
+
+func extractStaticSiteWithRunner(ctx context.Context, imageTag, imageRoot, destination string, runner buildahCommand) (retErr error) {
+	if runner == nil || !safeImageTag.MatchString(imageTag) || sanitizeOutputDir(imageRoot) != imageRoot || imageRoot == "" {
+		return errors.New("static extraction requires a valid image tag, output path and Buildah runner")
 	}
 	container, err := runner.Output(ctx, "from", "--quiet", imageTag)
 	if err != nil {
@@ -66,7 +82,7 @@ func extractStaticSiteWithRunner(ctx context.Context, imageTag, destination stri
 		if mounted {
 			retErr = errors.Join(retErr, runner.Run(context.WithoutCancel(ctx), "unmount", container))
 		}
-		retErr = errors.Join(retErr, runner.Run(context.WithoutCancel(ctx), "rm", "--force", container))
+		retErr = errors.Join(retErr, runner.Run(context.WithoutCancel(ctx), "rm", container))
 	}()
 	mountPath, err := runner.Output(ctx, "mount", container)
 	if err != nil {
@@ -77,10 +93,17 @@ func extractStaticSiteWithRunner(ctx context.Context, imageTag, destination stri
 	if err != nil || !rootInfo.IsDir() || rootInfo.Mode()&os.ModeSymlink != 0 {
 		return errors.New("buildah returned an invalid mounted image root")
 	}
-	source := filepath.Join(mountPath, "usr", "share", "nginx", "html")
-	rel, err := filepath.Rel(mountPath, source)
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
-		return errors.New("static image output escaped the mounted root")
+	mountRoot, err := filepath.EvalSymlinks(mountPath)
+	if err != nil {
+		return err
+	}
+	source := filepath.Join(mountRoot, imageRoot)
+	resolved, err := filepath.EvalSymlinks(source)
+	if err != nil {
+		return fmt.Errorf("resolve static image output: %w", err)
+	}
+	if resolved != source {
+		return errors.New("static image output path contains a symlink")
 	}
 	return copyStaticTree(ctx, source, destination)
 }

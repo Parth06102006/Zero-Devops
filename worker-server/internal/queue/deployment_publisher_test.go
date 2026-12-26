@@ -13,14 +13,24 @@ import (
 
 type fakeConfirmChannel struct {
 	confirm   amqp.Confirmation
+	sequence  uint64
+	onPublish func(amqp.Publishing)
 	err       error
 	pub       amqp.Publishing
 	queue     string
 	mandatory bool
 }
 
+func (f *fakeConfirmChannel) GetNextPublishSeqNo() uint64 {
+	return f.sequence + 1
+}
+
 func (f *fakeConfirmChannel) PublishWithContext(_ context.Context, _, queue string, mandatory, _ bool, publication amqp.Publishing) error {
 	f.queue, f.pub, f.mandatory = queue, publication, mandatory
+	f.sequence++
+	if f.onPublish != nil {
+		f.onPublish(publication)
+	}
 	return f.err
 }
 
@@ -78,4 +88,35 @@ func TestDeploymentPublisherRequiresBrokerConfirm(t *testing.T) {
 			t.Fatalf("Publish() error = %v, want deadline exceeded", err)
 		}
 	})
+}
+
+func TestLateConfirmationCannotSettleNextPublish(t *testing.T) {
+	confirms := make(chan amqp.Confirmation, 1)
+	returns := make(chan amqp.Return, 1)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	channel := &fakeConfirmChannel{onPublish: func(msg amqp.Publishing) {
+		if msg.MessageId == "A" {
+			cancel()
+			return
+		}
+		confirms <- amqp.Confirmation{DeliveryTag: 2, Ack: false}
+	}}
+	publisher := &deploymentConfirmer{channel: channel, confirms: confirms, returns: returns}
+	if err := publisher.PublishMessage(ctx, deploymentRequestQueue, amqp.Publishing{MessageId: "A"}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("publish A = %v, want context cancellation", err)
+	}
+	if err := publisher.PublishMessage(ctx, deploymentRequestQueue, amqp.Publishing{MessageId: "B"}); !errors.Is(err, context.Canceled) ||
+		channel.sequence != 1 {
+		t.Fatalf("publish B before A settled = %v, publish count = %d", err, channel.sequence)
+	}
+
+	returns <- amqp.Return{ReplyText: "NO_ROUTE"}
+	confirms <- amqp.Confirmation{DeliveryTag: 1, Ack: true}
+	wait, stop := context.WithTimeout(context.Background(), time.Second)
+	defer stop()
+	err := publisher.PublishMessage(wait, deploymentRequestQueue, amqp.Publishing{MessageId: "B"})
+	if err == nil || err.Error() != "broker negatively acknowledged deployment request" || channel.sequence != 2 {
+		t.Fatalf("publish B after late return and ack for A = %v, publish count = %d", err, channel.sequence)
+	}
 }

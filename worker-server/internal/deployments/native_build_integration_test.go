@@ -87,3 +87,36 @@ func TestNativeBuildIntegration(t *testing.T) {
 		})
 	}
 }
+
+func TestNativeStaticBuildExport(t *testing.T) {
+	if os.Getenv("RUN_NATIVE_BUILD_TESTS") != "true" {
+		t.Skip("set RUN_NATIVE_BUILD_TESTS=true in an isolated Buildah environment")
+	}
+	app := t.TempDir()
+	writeFile(t, app, "package.json", `{"name":"static-fixture","version":"1.0.0","scripts":{"build":"node build.cjs"}}`)
+	writeFile(t, app, "package-lock.json", `{"name":"static-fixture","version":"1.0.0","lockfileVersion":3,"requires":true,"packages":{"":{"name":"static-fixture","version":"1.0.0"}}}`)
+	writeFile(t, app, "vite.config.js", `export default {build:{outDir:"custom/site"}}`)
+	writeFile(t, app, "build.cjs", `const fs=require('fs'); fs.mkdirSync("custom/site",{recursive:true}); fs.writeFileSync("custom/site/index.html","static fixture");`)
+	if err := writeDockerfile(app, viteBuilder); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
+	defer cancel()
+	tag := "localhost/zd-static-export-fixture:test"
+	defer func() { _ = exec.CommandContext(context.Background(), "buildah", "rmi", tag).Run() }()
+	if output, err := buildImageWithContext(ctx, app, app, tag, false); err != nil {
+		t.Fatalf("build static fixture: %v\n%s", err, output)
+	}
+	root, err := staticImageRoot(app, viteBuilder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dest := filepath.Join(t.TempDir(), "export")
+	if err := extractStaticSite(ctx, tag, root, dest); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(filepath.Join(dest, "index.html"))
+	if err != nil || string(got) != "static fixture" {
+		t.Fatalf("exported built static fixture = %q, %v", got, err)
+	}
+}

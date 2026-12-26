@@ -58,8 +58,10 @@ ALTER TABLE deployments
     DROP COLUMN IF EXISTS build_number,
     DROP COLUMN IF EXISTS revision_generation;
 
+ALTER TABLE deployments ALTER COLUMN status DROP DEFAULT;
 ALTER TABLE deployments ALTER COLUMN status TYPE TEXT USING status::TEXT;
 DROP TYPE deployment_status;
 CREATE TYPE deployment_status AS ENUM ('pending', 'building', 'success', 'failed', 'canceled');
 UPDATE deployments SET status = 'building' WHERE status = 'deploying';
 ALTER TABLE deployments ALTER COLUMN status TYPE deployment_status USING status::deployment_status;
+ALTER TABLE deployments ALTER COLUMN status SET DEFAULT 'pending'::deployment_status;
